@@ -9,7 +9,7 @@ set -e -x -o pipefail
 # install java and maven
 installation_java () {
   apt update
-  apt install -y openjdk-17-jdk
+  apt install -y openjdk-21-jdk
   apt install -y maven
   java -version
   mvn -version
@@ -17,7 +17,7 @@ installation_java () {
 
 installation_rust () {
   apt update
-  apt install -y curl build-essential
+  apt install -y curl build-essential pkg-config libssl-dev
   
   # Install rustup if not already installed
   if ! command -v rustup &> /dev/null; then
@@ -152,11 +152,12 @@ installation_cpp () {
   then
     cd mariadb-connector-cpp
     git fetch --all
-    git checkout master
+    git checkout cpp-1.1
     git pull
   else
     git clone https://github.com/mariadb-corporation/mariadb-connector-cpp.git
     cd mariadb-connector-cpp
+    git checkout cpp-1.1
   fi
   
   # Clean build directory to avoid stale configuration
@@ -185,7 +186,7 @@ installation_cpp () {
 
 installation_python () {
   apt update
-  apt install -y software-properties-common build-essential cmake libssl-dev python-is-python3
+  apt install -y software-properties-common build-essential cmake libssl-dev python-is-python3 python3-dev python3.12-dev
   python --version
   
   # Accept GitHub SSH host key automatically

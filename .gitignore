@@ -16,4 +16,9 @@ bench_results_*
 /scripts/dotnet/obj
 /scripts/dotnet/bin
 /scripts/dotnet/BenchmarkDotNet.Artifacts
-
+/scripts/python/venv
+/scripts/python/__pycache__
+/scripts/odbc/obj
+/scripts/odbc/bin
+/scripts/odbc/BenchmarkDotNet.Artifacts
+/venv

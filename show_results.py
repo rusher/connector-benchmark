@@ -594,8 +594,10 @@ def print_results_table(connectorTypes, title=None):
         header1 = header1 + "{:14}|".format("".ljust(14,"-"))
     print(header1)
 
-    # Print detailed results
+    # Print detailed results (skip select 1 pool)
     for bench in res:
+        if bench == SELECT_1_POOL:
+            continue
         for type in res[bench]:
             # Use fastest C connector as reference (100%), or max if C not present
             refVal = 0
@@ -625,9 +627,11 @@ def print_results_table(connectorTypes, title=None):
             print(line)
     print(header1)
 
-    # Aggregate results
+    # Aggregate results (skip select 1 pool)
     result2 = {}
     for bench in res:
+        if bench == SELECT_1_POOL:
+            continue
         for type in res[bench]:
             for connectorType in connectorTypes:
                 if (connectorType in res[bench][type]):

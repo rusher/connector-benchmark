@@ -163,18 +163,11 @@ void select_1(benchmark::State& state, MYSQL* conn) {
   check_conn_rc(rc, conn);
 
   MYSQL_RES *result = mysql_store_result(conn);
-  int num_fields = mysql_num_fields(result);
-
-  char* val_name;
-  MYSQL_FIELD *field;
-  while(field = mysql_fetch_field(result)) {
-    benchmark::DoNotOptimize(val_name = field->name);
-  }
-
+  
   int val;
   MYSQL_ROW row;
   while ((row = mysql_fetch_row(result))) {
-    for(int i = 0; i < num_fields; i++) {
+    for(int i = 0; i < 1; i++) {
       benchmark::DoNotOptimize(val = atoi(row[i]));
     }
   }
@@ -204,7 +197,6 @@ void select_1000_rows_text(benchmark::State& state, MYSQL* conn) {
           exit(1);
     }
     MYSQL_RES *result = mysql_store_result(conn);
-    unsigned int num_fields = mysql_num_fields(result);
 
     if (result == NULL) {
           fprintf(stderr, "%s\n", mysql_error(conn));
@@ -327,8 +319,7 @@ void select_100_int_cols(benchmark::State& state, MYSQL* conn) {
     check_conn_rc(rc, conn);
 
     MYSQL_RES *result = mysql_store_result(conn);
-    unsigned int num_fields = mysql_num_fields(result);
-
+    
     if (result == NULL) {
           fprintf(stderr, "%s\n", mysql_error(conn));
           mysql_close(conn);
@@ -459,9 +450,11 @@ BENCHMARK(BM_SELECT_100_INT_COLS_PREPARED)->Name(TYPE + " SELECT 100 int cols - 
 
 
 
-void do_1000_params_binary(benchmark::State& state, MYSQL* conn, MYSQL_STMT* stmt) {
-  int rc;
-  
+void do_1000_params_binary(benchmark::State& state, MYSQL* conn, MYSQL_STMT* stmt, MYSQL_BIND* my_bind) {
+  // Bind parameters and execute for this iteration
+  int rc = mysql_stmt_bind_param(stmt, my_bind);
+  check_stmt_rc(rc, stmt, conn);
+
   rc = mysql_stmt_execute(stmt);
   check_conn_rc(rc, conn);
 }
@@ -479,25 +472,22 @@ static void BM_DO_1000_PARAMS_BINARY(benchmark::State& state) {
   int rc;
   rc = mysql_stmt_prepare(stmt, query.c_str(), (unsigned long)query.size());
   check_conn_rc(rc, conn);
-  
-  // Prepare bind parameters - 1000 integers
+
+  // Prepare bind parameters buffer once; reused each iteration
   int int_data[1000];
   MYSQL_BIND my_bind[1000];
   memset(my_bind, 0, sizeof(my_bind));
-  
+
   for (int i = 0; i < 1000; i++) {
     int_data[i] = i + 1;
     my_bind[i].buffer_type = MYSQL_TYPE_LONG;
     my_bind[i].buffer = (char *) &int_data[i];
     my_bind[i].is_null = 0;
   }
-  
-  rc = mysql_stmt_bind_param(stmt, my_bind);
-  check_stmt_rc(rc, stmt, conn);
-  
+
   int numOperation = 0;
   for (auto _ : state) {
-    do_1000_params_binary(state, conn, stmt);
+    do_1000_params_binary(state, conn, stmt, my_bind);
     numOperation++;
   }
   state.counters[OPERATION_PER_SECOND_LABEL] = benchmark::Counter(numOperation, benchmark::Counter::kIsRate);
