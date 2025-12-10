@@ -473,7 +473,6 @@ static void BM_DO_1000_PARAMS_BINARY(benchmark::State& state) {
   rc = mysql_stmt_prepare(stmt, query.c_str(), (unsigned long)query.size());
   check_conn_rc(rc, conn);
 
-  // Prepare bind parameters buffer once; reused each iteration
   int int_data[1000];
   MYSQL_BIND my_bind[1000];
   memset(my_bind, 0, sizeof(my_bind));

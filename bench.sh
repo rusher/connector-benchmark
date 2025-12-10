@@ -325,6 +325,12 @@ installation_setup () {
   pip install mysql-connector-python
 }
 
+installation_php () {
+  apt update
+  apt install -y php php-cli php-mysql
+  php --version
+}
+
 installation_dotnet () {
   apt update
   apt install -y wget
@@ -496,6 +502,11 @@ launch_nodejs_bench () {
   npm run benchmark
 }
 
+launch_php_bench () {
+  cd $PROJ_PATH/scripts/php
+  php benchmark.php $PROJ_PATH/bench_results_php.json
+}
+
 launch_dotnet_bench () {
   cd $PROJ_PATH/scripts/dotnet
   
@@ -611,6 +622,10 @@ if [[ $INSTALLATION == true ]]; then
       installation_odbc
       installation_benchmark
       ;;
+    php)
+      installation_setup
+      installation_php
+      ;;
     *)
       installation_setup
       installation_c
@@ -623,6 +638,7 @@ if [[ $INSTALLATION == true ]]; then
       installation_go
       installation_rust
       installation_dotnet
+      installation_php
       ;;
   esac
 else
@@ -661,6 +677,9 @@ else
     odbc)
       launch_odbc_bench
       ;;
+    php)
+      launch_php_bench
+      ;;
     *)
       launch_java_bench
       launch_c_bench
@@ -670,6 +689,7 @@ else
       launch_go_bench
       launch_rust_bench
       launch_dotnet_bench
+      launch_php_bench
       ;;
   esac
   cd $PROJ_PATH

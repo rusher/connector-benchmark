@@ -36,7 +36,6 @@ from pathlib import Path
 BENCHMARKS = [
     'test_bench_do_1.py',
     'test_bench_select_1.py',
-    'test_bench_select_1_pool.py',
     'test_bench_select_1000_rows.py',
     'test_bench_select_100_cols.py',
     'test_bench_do_1000_params.py',

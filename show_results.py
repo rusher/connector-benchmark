@@ -213,9 +213,16 @@ def parseBenchResults(file, connType, language):
             bench = ""
             type = TEXT
 
-            if os.getenv("TEST_DB_THREAD", default="1") + "_mean" in i['name']:
+            # Check if this is a valid benchmark result
+            # C/C++/ODBC use "1_mean" suffix, PHP uses "operation per seconds" field
+            is_valid_result = (os.getenv("TEST_DB_THREAD", default="1") + "_mean" in i['name'] or 
+                             'operation per seconds' in i)
+            
+            if is_valid_result:
                 # Calculate operations per second from real_time (in microseconds)
-                if 'nb operations per second' in i:
+                if 'operation per seconds' in i:
+                    val = around(float(i['operation per seconds']))
+                elif 'nb operations per second' in i:
                     val = around(float(i['nb operations per second']))
                 else:
                     # Convert from microseconds to operations per second
@@ -272,6 +279,23 @@ def parseBenchResults(file, connType, language):
                 elif "BM_BATCH_100_INSERT_BINARY/" in i['name']:
                     bench = BATCH_100
                     type = BINARY_EXECUTE_ONLY
+                # PHP benchmark names (lowercase)
+                elif "do 1/" in i['name']:
+                    bench = DO_1
+                elif "select 1/" in i['name']:
+                    bench = SELECT_1
+                elif "select 1000 rows/" in i['name']:
+                    bench = SELECT_1000_ROWS
+                    type = TEXT
+                elif "Select 100 int cols/" in i['name']:
+                    bench = SELECT_100
+                    type = TEXT
+                elif "do 1000 parameters/" in i['name']:
+                    bench = DO_1000
+                    type = TEXT
+                elif "batch 100 insert of 100 chars/" in i['name']:
+                    bench = BATCH_100
+                    type = TEXT
                 else:
                     print("bench not recognized : " + i['name'])
 
@@ -285,9 +309,10 @@ def parseBenchResults(file, connType, language):
         f.close()
 
 # C mariadb results
-if filter_languages is None or 'c' in filter_languages:
-    parseBenchResults("./bench_results_c_mysql.json", "mysql", "c")
-    parseBenchResults("./bench_results_c_mariadb.json", "mariadb", "c")
+# Always parse C results so they can be used as a global reference,
+# even if the user filters out the C language from the display.
+parseBenchResults("./bench_results_c_mysql.json", "mysql", "c")
+parseBenchResults("./bench_results_c_mariadb.json", "mariadb", "c")
 
 # C++ mariadb results
 if filter_languages is None or any(lang in filter_languages for lang in ['c++', 'cpp']):
@@ -383,6 +408,10 @@ if filter_languages is None or 'rust' in filter_languages:
     parseRustRes("mysql_async select 1000 rows", TEXT, SELECT_1000_ROWS, 'rust mysql_async')
     parseRustRes("mysql_async select 1000 rows binary", BINARY_EXECUTE_ONLY, SELECT_1000_ROWS, 'rust mysql_async')
     parseRustRes("mysql_async select 100 int columns", TEXT, SELECT_100, 'rust mysql_async')
+
+# PHP results
+if filter_languages is None or 'php' in filter_languages:
+    parseBenchResults("./bench_results_php.json", "mysqli", "php")
 
 
 def parsePythonBenchResults(file, connType):
@@ -536,11 +565,18 @@ asyncConnectorTypes = ()
 for bench in res:
     for type in res[bench]:
         for connType in res[bench][type]:
+            parts = connType.split()
+            language = parts[0] if len(parts) > 0 else ""
+
+            # Respect language filter for what we DISPLAY in tables
+            if filter_languages is not None and language not in filter_languages:
+                continue
+
             if is_async_driver(connType):
-                if not connType in asyncConnectorTypes:
+                if connType not in asyncConnectorTypes:
                     asyncConnectorTypes = asyncConnectorTypes + (connType,)
             else:
-                if not connType in syncConnectorTypes:
+                if connType not in syncConnectorTypes:
                     syncConnectorTypes = syncConnectorTypes + (connType,)
 
 # Select which connector types to display based on filter_mode
@@ -562,6 +598,9 @@ def print_results_table(connectorTypes, title=None):
         print(title)
         print("")
     
+    # Determine if this table is for async drivers only
+    async_table = all(is_async_driver(ct) for ct in connectorTypes)
+
     # Top border
     header1 = "{:53} |".format("")
     for connectorType in connectorTypes:
@@ -599,15 +638,15 @@ def print_results_table(connectorTypes, title=None):
         if bench == SELECT_1_POOL:
             continue
         for type in res[bench]:
-            # Use fastest C connector as reference (100%), or max if C not present
+            # Choose reference value for percentages
             refVal = 0
-            # Find the fastest between C mysql and C mariadb
+            # Always try to use fastest C connector for THIS TYPE as reference if present
             for c_connector in ['c mysql', 'c mariadb']:
                 if c_connector in res[bench][type]:
                     if res[bench][type][c_connector] > refVal:
                         refVal = res[bench][type][c_connector]
-            
-            # If no C connector, fall back to max value
+
+            # If no C reference, fall back to max of displayed connectors
             if refVal == 0:
                 for connectorType in connectorTypes:
                     if connectorType in res[bench][type]:
@@ -684,19 +723,22 @@ def print_results_table(connectorTypes, title=None):
 
     # Print aggregate results
     for bench in result2:
-        # Use fastest C connector as reference (100%), or max if C not present
+        # Choose reference value for percentages
         refVal = 0
-        # Find the fastest between C mysql and C mariadb
-        for c_connector in ['c mysql', 'c mariadb']:
-            if c_connector in result2[bench]:
-                if result2[bench][c_connector] > refVal:
-                    refVal = result2[bench][c_connector]
-        
-        # If no C connector, fall back to max value
+        # Always try to use fastest C connector (from res) as reference if present
+        if bench in res:
+            for t in res[bench]:
+                for c_connector in ['c mysql', 'c mariadb']:
+                    if c_connector in res[bench][t]:
+                        if res[bench][t][c_connector] > refVal:
+                            refVal = res[bench][t][c_connector]
+
+        # If no C reference, fall back to max of displayed connectors
         if refVal == 0:
-            for connectorType in result2[bench]:
-                if (result2[bench][connectorType] > refVal):
-                    refVal = result2[bench][connectorType]
+            for connectorType in connectorTypes:
+                if connectorType in result2[bench]:
+                    if result2[bench][connectorType] > refVal:
+                        refVal = result2[bench][connectorType]
         
         line = "{:30} |".format(bench)
         for connectorType in connectorTypes:
