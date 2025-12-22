@@ -219,7 +219,7 @@ installation_python () {
   cd benchmarks
   pip install -r requirements-bench.txt
   cd ..
-  pip install mysql-connector-python pyperf DBUtils pytest-asyncio asyncmy pytest-async-benchmark[asyncio] gevent
+  pip install mysql-connector-python pyperf DBUtils pytest-asyncio asyncmy aiomysql pytest-async-benchmark[asyncio] gevent
 
   cd $PROJ_PATH/scripts/python
 }
@@ -419,6 +419,7 @@ launch_python_bench () {
     python run_benchmarks.py --driver mysql_connector --json $PROJ_PATH/bench_results_python_mysql_connector_results.json
     python run_benchmarks.py --driver mysql_connector_async --json $PROJ_PATH/bench_results_python_mysql_connector_async_results.json
     python run_benchmarks.py --driver asyncmy --json $PROJ_PATH/bench_results_python_asyncmy_results.json
+    python run_benchmarks.py --driver aiomysql --json $PROJ_PATH/bench_results_python_aiomysql_results.json
   fi
   cd ${PROJ_PATH}
 }

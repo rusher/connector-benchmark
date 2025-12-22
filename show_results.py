@@ -201,7 +201,7 @@ if(os.path.exists('./bench_results_dotnet.json') and (filter_languages is None o
             if not type in res[bench]:
                 res[bench][type] = {}
 
-            res[bench][type]['.net ' + driver] = val
+            res[bench][type]['dotnet ' + driver] = val
     f.close()
 
 def parseBenchResults(file, connType, language):
@@ -316,8 +316,8 @@ parseBenchResults("./bench_results_c_mariadb.json", "mariadb", "c")
 
 # C++ mariadb results
 if filter_languages is None or any(lang in filter_languages for lang in ['c++', 'cpp']):
-    parseBenchResults("./bench_results_cpp_mysql.json", "mysql", "c++")
-    parseBenchResults("./bench_results_cpp_mariadb.json", "mariadb", "c++")
+    parseBenchResults("./bench_results_cpp_mysql.json", "mysql", "cpp")
+    parseBenchResults("./bench_results_cpp_mariadb.json", "mariadb", "cpp")
 
 # ODBC results
 if filter_languages is None or 'odbc' in filter_languages:
@@ -518,12 +518,13 @@ if filter_languages is None or 'python' in filter_languages:
     parsePythonBenchResults("bench_results_python_mysql_connector_results.json", "mysql_connector")
     parsePythonBenchResults("bench_results_python_mysql_connector_async_results.json", "mysql_connector_async")
     parsePythonBenchResults("bench_results_python_asyncmy_results.json", "asyncmy")
+    parsePythonBenchResults("bench_results_python_aiomysql_results.json", "aiomysql")
 
 
 
 # Define async drivers
 ASYNC_DRIVERS = [
-    'async-mariadb', 'mysql_connector_async', 'asyncmy',  # Python async only
+    'async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql',  # Python async only
     'sqlx', 'mysql_async',  # Rust async
     'mysql', 'community',  # .NET (both MySql.Data and MySqlConnector are async)
     'mysql2', 'mariadb'  # Node.js (both mysql2 and mariadb are async)
@@ -543,7 +544,7 @@ def is_async_driver(connType):
         return True
     
     # Check for .NET drivers (all async)
-    if connType.startswith('.net '):
+    if connType.startswith('.net ') or connType.startswith('dotnet '):
         return True
     
     # Check for Rust async drivers
@@ -553,7 +554,7 @@ def is_async_driver(connType):
     # Check for Python async drivers
     parts = connType.split()
     driver = parts[1] if len(parts) > 1 else ""
-    if driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy']:
+    if driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']:
         return True
     
     return False

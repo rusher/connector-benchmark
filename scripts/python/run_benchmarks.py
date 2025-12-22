@@ -51,7 +51,7 @@ ASYNC_BENCHMARKS = [
     'test_bench_insert_batch_async.py',
 ]
 
-DRIVERS = ['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_async', 'asyncmy']
+DRIVERS = ['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_async', 'asyncmy', 'aiomysql']
 
 
 def run_pytest_benchmark(benchmark_file=None, driver=None, output_json=None):
@@ -62,7 +62,7 @@ def run_pytest_benchmark(benchmark_file=None, driver=None, output_json=None):
     cmd = [sys.executable, '-m', 'pytest', '-v']
     
     # Check if this is an async driver
-    is_async = driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy']
+    is_async = driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']
     
     # Don't use --benchmark-only since we're using pytest-async-benchmark for all tests
     
@@ -79,7 +79,7 @@ def run_pytest_benchmark(benchmark_file=None, driver=None, output_json=None):
         # Use exact match to avoid 'mariadb' matching 'mariadb_c' or 'async-mariadb'
         if driver == 'mariadb':
             cmd.extend(['-k', 'mariadb and not mariadb_c and not async-mariadb'])
-        elif driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy']:
+        elif driver in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']:
             cmd.extend(['-k', driver])
         else:
             cmd.extend(['-k', driver])

@@ -21,7 +21,7 @@ DB_CONFIG = {
     'port': int(os.environ.get('TEST_DB_PORT', '3306')),
     'user': os.environ.get('TEST_DB_USER', 'root'),
     'password': os.environ.get('TEST_DB_PASSWORD', ''),
-    'database': os.environ.get('TEST_DB_DATABASE', 'testp'),
+    'database': os.environ.get('TEST_DB_DATABASE', 'bench'),
 }
 
 # Global variable to store mysql_connector implementation type
@@ -47,6 +47,10 @@ def get_driver_module(driver_name):
         import asyncmy
         print(f"\n{driver_name} using async implementation")
         return asyncmy
+    elif driver_name == 'aiomysql':
+        import aiomysql
+        print(f"\n{driver_name} using async implementation")
+        return aiomysql
     elif driver_name == 'pymysql':
         import pymysql
         return pymysql
@@ -103,11 +107,12 @@ def _get_driver_ids():
         ids.append('mysql_connector')
     ids.append('mysql_connector_async')
     ids.append('asyncmy')
+    ids.append('aiomysql')
     
     return ids
 
 
-@pytest.fixture(scope='session', params=['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_async', 'asyncmy'], ids=_get_driver_ids())
+@pytest.fixture(scope='session', params=['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_async', 'asyncmy', 'aiomysql'], ids=_get_driver_ids())
 def driver_name(request):
     """Parametrize tests across all drivers."""
     return request.param
@@ -127,7 +132,7 @@ _driver_warmed_up = {}
 def warmup_session(driver, driver_name):
     """Warm up the database and driver once per session, automatically before any tests run."""
     # Skip warmup for async drivers as they require async/await
-    if driver_name in ['async-mariadb', 'mysql_connector_async', 'asyncmy']:
+    if driver_name in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']:
         return
     
     driver_key = id(driver)
@@ -156,7 +161,7 @@ def warmup_session(driver, driver_name):
 def connection(driver, driver_name):
     """Create a database connection for each test."""
     # Skip async drivers for sync tests
-    if driver_name in ['async-mariadb', 'mysql_connector_async', 'asyncmy']:
+    if driver_name in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']:
         pytest.skip(f"{driver_name} requires async tests")
     
     # Now create the actual test connection
@@ -188,7 +193,7 @@ async def get_async_cursor(connection, driver_name):
 async def async_connection(driver, driver_name):
     """Create an async database connection for each test."""
     # Only async drivers use this fixture
-    if driver_name not in ['async-mariadb', 'mysql_connector_async', 'asyncmy']:
+    if driver_name not in ['async-mariadb', 'mysql_connector_async', 'asyncmy', 'aiomysql']:
         pytest.skip(f"{driver_name} doesn't support async")
     
     if driver_name == 'async-mariadb':
@@ -200,6 +205,15 @@ async def async_connection(driver, driver_name):
     elif driver_name == 'asyncmy':
         import asyncmy
         conn = await asyncmy.connect(**DB_CONFIG)
+    elif driver_name == 'aiomysql':
+        import aiomysql
+        conn = await aiomysql.connect(
+            host=DB_CONFIG['host'],
+            port=DB_CONFIG['port'],
+            user=DB_CONFIG['user'],
+            password=DB_CONFIG['password'],
+            db=DB_CONFIG['database'],
+        )
     
     yield conn
     try:
