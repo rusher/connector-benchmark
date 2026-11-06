@@ -23,6 +23,45 @@ DB_CONFIG = {
     'password': os.environ.get('TEST_DB_PASSWORD', ''),
     'database': os.environ.get('TEST_DB_DATABASE', 'bench'),
 }
+# TEST_DB_SOCKET set: connect through the Unix domain socket instead of TCP.
+# All drivers (mariadb, pymysql, mysql.connector, mysql.connector.aio, asyncmy, aiomysql) take unix_socket
+# and give it precedence over host/port.
+# host must be 'localhost': with an IP address libmariadb-based drivers keep using TCP even when unix_socket is given.
+if os.environ.get('TEST_DB_SOCKET'):
+    DB_CONFIG['unix_socket'] = os.environ['TEST_DB_SOCKET']
+    DB_CONFIG['host'] = 'localhost'
+
+# Options disabling TLS for drivers that negotiate it by default when the server supports it
+# (mariadb 2.0 enables TLS whenever ssl_verify_cert is on, which is the default)
+SSL_DISABLE_OPTIONS = {
+    'mariadb': {'ssl': False},
+    'mariadb_c': {'ssl': False},
+    'async-mariadb': {'ssl': False},
+    'pymysql': {'ssl_disabled': True},
+    'mysql_connector': {'ssl_disabled': True},
+    # same package, forced to its pure Python implementation
+    'mysql_connector_pure': {'ssl_disabled': True, 'use_pure': True},
+    'mysql_connector_async': {'ssl_disabled': True},
+}
+
+
+def get_db_config(driver_name):
+    """Return connection config for a driver, with TLS explicitly disabled where needed."""
+    base_name = driver_name.split(' (')[0]
+    return {**DB_CONFIG, **SSL_DISABLE_OPTIONS.get(base_name, {})}
+
+
+def binary_cursor(connection, driver_name):
+    """Return a cursor using the binary (prepared statement) protocol for the driver.
+
+    mariadb: cursor(binary=True). mysql_connector: cursor(prepared=True), which rewrites
+    %s to ? and sends COM_STMT_PREPARE/EXECUTE (plus a COM_STMT_RESET before each execute).
+    pymysql has no prepared statement support.
+    """
+    if driver_name in ('mysql_connector', 'mysql_connector_pure'):
+        return connection.cursor(prepared=True)
+    return connection.cursor(binary=True)
+
 
 # Global variable to store mysql_connector implementation type
 _mysql_connector_impl = None
@@ -54,6 +93,10 @@ def get_driver_module(driver_name):
     elif driver_name == 'pymysql':
         import pymysql
         return pymysql
+    elif driver_name == 'mysql_connector_pure':
+        import mysql.connector
+        print(f"\n{driver_name} using implementation: pure Python (MySQLConnection, use_pure=True)")
+        return mysql.connector
     elif driver_name == 'mysql_connector':
         global _mysql_connector_impl
         import mysql.connector
@@ -105,6 +148,7 @@ def _get_driver_ids():
         ids.append(f'mysql_connector ({_mysql_connector_impl})')
     else:
         ids.append('mysql_connector')
+    ids.append('mysql_connector_pure')
     ids.append('mysql_connector_async')
     ids.append('asyncmy')
     ids.append('aiomysql')
@@ -112,7 +156,7 @@ def _get_driver_ids():
     return ids
 
 
-@pytest.fixture(scope='session', params=['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_async', 'asyncmy', 'aiomysql'], ids=_get_driver_ids())
+@pytest.fixture(scope='session', params=['mariadb', 'mariadb_c', 'async-mariadb', 'pymysql', 'mysql_connector', 'mysql_connector_pure', 'mysql_connector_async', 'asyncmy', 'aiomysql'], ids=_get_driver_ids())
 def driver_name(request):
     """Parametrize tests across all drivers."""
     return request.param
@@ -138,7 +182,7 @@ def warmup_session(driver, driver_name):
     driver_key = id(driver)
     if driver_key not in _driver_warmed_up:
         # Create a temporary connection just for warmup
-        warmup_conn = driver.connect(**DB_CONFIG)
+        warmup_conn = driver.connect(**get_db_config(driver_name))
         warmup_cursor = warmup_conn.cursor()
         
         # Warm up with simple queries (simulates running test_do_1 first)
@@ -165,7 +209,7 @@ def connection(driver, driver_name):
         pytest.skip(f"{driver_name} requires async tests")
     
     # Now create the actual test connection
-    conn = driver.connect(**DB_CONFIG)
+    conn = driver.connect(**get_db_config(driver_name))
     yield conn
     try:
         conn.close()
@@ -198,22 +242,17 @@ async def async_connection(driver, driver_name):
     
     if driver_name == 'async-mariadb':
         import mariadb
-        conn = await mariadb.asyncConnect(**DB_CONFIG)
+        conn = await mariadb.asyncConnect(**get_db_config(driver_name))
     elif driver_name == 'mysql_connector_async':
         import mysql.connector.aio
-        conn = await mysql.connector.aio.connect(**DB_CONFIG)
+        conn = await mysql.connector.aio.connect(**get_db_config(driver_name))
     elif driver_name == 'asyncmy':
         import asyncmy
         conn = await asyncmy.connect(**DB_CONFIG)
     elif driver_name == 'aiomysql':
         import aiomysql
-        conn = await aiomysql.connect(
-            host=DB_CONFIG['host'],
-            port=DB_CONFIG['port'],
-            user=DB_CONFIG['user'],
-            password=DB_CONFIG['password'],
-            db=DB_CONFIG['database'],
-        )
+        aio_cfg = {k: v for k, v in DB_CONFIG.items() if k != 'database'}
+        conn = await aiomysql.connect(db=DB_CONFIG['database'], **aio_cfg)
     
     yield conn
     try:
@@ -229,7 +268,7 @@ def setup_database():
     os.environ['MARIADB_PYTHON_CONNECTOR'] = 'python'
     import mariadb
     
-    conn = mariadb.connect(**DB_CONFIG)
+    conn = mariadb.connect(**get_db_config('mariadb'))
     cursor = conn.cursor()
     
     try:
@@ -239,17 +278,20 @@ def setup_database():
         except:
             pass
         
-        # Create test100 table (100 integer columns)
+        # Create test100 table (100 integer columns), default engine like setup/setup.py
         cursor.execute("DROP TABLE IF EXISTS test100")
         cols = ",".join([f"i{i} int" for i in range(1, 101)])
-        table_sql = f"CREATE TABLE test100 ({cols})"
-        try:
-            cursor.execute(table_sql + " ENGINE = MEMORY")
-        except:
-            cursor.execute(table_sql)
+        cursor.execute(f"CREATE TABLE test100 ({cols})")
         vals = ",".join([str(i) for i in range(1, 101)])
         cursor.execute(f"INSERT INTO test100 VALUES ({vals})")
         
+        # 1000rows table is normally created by setup/setup.py, create it when run standalone
+        cursor.execute("CREATE TABLE IF NOT EXISTS 1000rows(id INT not null primary key auto_increment, val VARCHAR(32))")
+        cursor.execute("SELECT COUNT(*) FROM 1000rows")
+        if cursor.fetchone()[0] == 0:
+            cursor.executemany("INSERT INTO 1000rows(val) VALUES (?)",
+                               [("abcdefghijabcdefghijabcdefghijaa",)] * 1000)
+
         # Warm up the test100 table by accessing it multiple times
         for _ in range(100):
             cursor.execute("SELECT * FROM test100")
@@ -274,18 +316,8 @@ def setup_database():
         cursor.close()
         conn.close()
     
+    # tables are kept: they are shared with other connector benchmarks (see setup/setup.py)
     yield
-    
-    # Cleanup after all tests
-    conn = mariadb.connect(**DB_CONFIG)
-    cursor = conn.cursor()
-    try:
-        cursor.execute("DROP TABLE IF EXISTS test100")
-        cursor.execute("DROP TABLE IF EXISTS perfTestTextBatch")
-        conn.commit()
-    finally:
-        cursor.close()
-        conn.close()
 
 
 # Store async benchmark results for JSON export

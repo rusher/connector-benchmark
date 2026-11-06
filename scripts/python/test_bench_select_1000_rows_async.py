@@ -13,7 +13,8 @@ import pytest
 from conftest import get_async_cursor
 
 
-SQL = "SELECT seq, 'abcdefghijabcdefghijabcdefghijaa' FROM seq_1_to_1000"
+# same table as other connector benchmarks (created by setup/setup.py)
+SQL = "select * from 1000rows"
 
 
 @pytest.mark.asyncio

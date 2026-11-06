@@ -21,6 +21,9 @@ std::string DB_PORT = GetEnvironmentVariableOrDefault("TEST_DB_PORT", "3306");
 std::string DB_DATABASE = GetEnvironmentVariableOrDefault("TEST_DB_DATABASE", "bench");
 std::string DB_USER = GetEnvironmentVariableOrDefault("TEST_DB_USER", "root");
 std::string DB_HOST = GetEnvironmentVariableOrDefault("TEST_DB_HOST", "127.0.0.1");
+// when set, connect through this Unix domain socket instead of TCP (SOCKET= is understood by both MariaDB and MySQL ODBC drivers)
+std::string DB_SOCKET = GetEnvironmentVariableOrDefault("TEST_DB_SOCKET", "");
+std::string SERVER_PART = DB_SOCKET.empty() ? "SERVER=" + DB_HOST + ";PORT=" + DB_PORT : "SERVER=localhost;SOCKET=" + DB_SOCKET;
 std::string DB_PASSWORD = GetEnvironmentVariableOrDefault("TEST_DB_PASSWORD", "");
 
 const std::string TYPE = "MariaDB ODBC";
@@ -66,13 +69,22 @@ struct ODBCConnection {
     
     if (driver_name) {
       // Use environment variable
-      conn_str = "DRIVER={" + std::string(driver_name) + "};SERVER=" + DB_HOST + 
-                 ";PORT=" + DB_PORT + ";DATABASE=" + DB_DATABASE + 
+      conn_str = "DRIVER={" + std::string(driver_name) + "};" + SERVER_PART +
+                 ";DATABASE=" + DB_DATABASE + 
                  ";UID=" + DB_USER + ";PWD=" + DB_PASSWORD + ";";
+      // MySQL ODBC defaults to SSLMODE=PREFERRED
+      if (std::string(driver_name).find("MySQL") != std::string::npos) {
+        conn_str += "SSLMODE=DISABLED;";
+        // optional: authentication plugin location when the driver isn't installed in its default path
+        const char* plugin_dir = getenv("TEST_MYSQL_PLUGIN_DIR");
+        if (plugin_dir) {
+          conn_str += "PLUGIN_DIR=" + std::string(plugin_dir) + ";";
+        }
+      }
     } else {
       // Try registered driver name first
-      conn_str = "DRIVER={MariaDB ODBC};SERVER=" + DB_HOST + 
-                 ";PORT=" + DB_PORT + ";DATABASE=" + DB_DATABASE + 
+      conn_str = "DRIVER={MariaDB ODBC};" + SERVER_PART +
+                 ";DATABASE=" + DB_DATABASE + 
                  ";UID=" + DB_USER + ";PWD=" + DB_PASSWORD + ";";
     }
     

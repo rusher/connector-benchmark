@@ -21,6 +21,13 @@ sudo ./bench.sh -h 10.0.54.130 -l c
 python show_results.py 
 ```
 
+To connect through a Unix domain socket instead of TCP (server on the same host), pass the socket path with `-k`;
+it is applied to every connector:
+```script
+./bench.sh -k /run/mysqld/mysqld.sock -l c
+```
+(equivalent to exporting `TEST_DB_SOCKET=/run/mysqld/mysqld.sock` before running a benchmark directly)
+
 or for a specific language
 ```script
 # install dependencies

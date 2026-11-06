@@ -9,20 +9,15 @@ Benchmark: SELECT 1
 Simple SELECT query benchmark.
 """
 
-import pytest
 
-
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=10000, warmup_rounds=1000)
-async def test_select_1(async_benchmark, connection, driver_name, capture_benchmark_result):
+def test_select_1(benchmark, connection, driver_name):
     """Benchmark SELECT 1 query execution."""
-    
-    async def select_1():
+
+    def select_1():
         cursor = connection.cursor()
         cursor.execute("SELECT 1")
-        rows = cursor.fetchall()
-        del rows
+        row = cursor.fetchone()
         cursor.close()
-    
-    result = await async_benchmark(select_1)
-    return capture_benchmark_result(result)
+        return row[0]
+
+    benchmark(select_1)

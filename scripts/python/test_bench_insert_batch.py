@@ -9,40 +9,32 @@ Benchmark: Batch INSERT
 Benchmark batch insert operations with 100 rows.
 """
 
-import pytest
 import random
-import string
+
+import pytest
 
 
 chars = [ "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "\\Z", "😎", "🌶", "🎤", "🥂" ]
 
-def randomString(length):
-    result = "";
-    for value in range(length):
-        result = result + chars[random.randint(0, (len(chars) - 1))]
-    return result;
+
+def random_string(length):
+    return "".join(random.choice(chars) for _ in range(length))
 
 
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=200, warmup_rounds=50)
 @pytest.mark.usefixtures("setup_database")
-async def test_insert_batch(async_benchmark, connection, driver_name, capture_benchmark_result):
-    """Benchmark batch insert of 100 rows."""
-    s = randomString(100)
-    vals = [(s,) for i in range(100)]
+def test_insert_batch(benchmark, connection, driver_name):
+    """Benchmark batch insert of 100 rows (BLACKHOLE table, like other connectors)."""
+    if driver_name in ('mariadb', 'mariadb_c'):
+        sql = "INSERT INTO perfTestTextBatch(t0) VALUES (?)"
+    else:
+        sql = "INSERT INTO perfTestTextBatch(t0) VALUES (%s)"
+    # data built once, outside the timed function
+    s = random_string(100)
+    vals = [(s,) for _ in range(100)]
 
-    async def insert_batch():
+    def insert_batch():
         cursor = connection.cursor()
-        
-        if driver_name == 'mariadb' or driver_name == 'mariadb_c':
-            # Use executemany
-            cursor.executemany("INSERT INTO perfTestTextBatch(t0) VALUES (?)",
-                               vals)
-        else:  # pymysql
-            # Use executemany with %s
-            cursor.executemany("INSERT INTO perfTestTextBatch(t0) VALUES (%s)",
-                               vals)        
+        cursor.executemany(sql, vals)
         cursor.close()
-    
-    result = await async_benchmark(insert_batch)
-    return capture_benchmark_result(result)
+
+    benchmark(insert_batch)

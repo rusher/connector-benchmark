@@ -11,48 +11,46 @@ Benchmark fetching 1000 rows with text and binary protocol.
 
 import pytest
 
+from conftest import binary_cursor
 
-SQL = "SELECT seq, 'abcdefghijabcdefghijabcdefghijaa' FROM seq_1_to_1000"
+
+# same table as other connector benchmarks (created by setup/setup.py)
+SQL = "select * from 1000rows"
 
 
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=100, warmup_rounds=10)
-async def test_select_1000_rows_text(async_benchmark, connection, driver_name, capture_benchmark_result):
+def _sql(driver_name):
+    if driver_name in ('mariadb', 'mariadb_c'):
+        return SQL + " WHERE 1 = ?"
+    return SQL + " WHERE 1 = %s"
+
+
+@pytest.mark.usefixtures("setup_database")
+def test_select_1000_rows_text(benchmark, connection, driver_name):
     """Benchmark SELECT 1000 rows using text protocol (regular execute)."""
-    
-    async def select_1000_rows():
+    sql = _sql(driver_name)
+
+    def select_1000_rows():
         cursor = connection.cursor()
-        if driver_name == 'mariadb' or driver_name == 'mariadb_c':
-            cursor.execute(SQL + " WHERE 1 = ?", (1,))
-        else:  # pymysql, mysql_connector
-            cursor.execute(SQL + " WHERE 1 = %s", (1,))
+        cursor.execute(sql, (1,))
         rows = cursor.fetchall()
         cursor.close()
         return len(rows)
-    
-    result = await async_benchmark(select_1000_rows)
-    return capture_benchmark_result(result)
+
+    benchmark(select_1000_rows)
 
 
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=1000, warmup_rounds=100)
-async def test_select_1000_rows_binary(async_benchmark, connection, driver_name, capture_benchmark_result):
-    """Benchmark SELECT 1000 rows using binary protocol (prepared statement)."""
-    
-    # Skip for drivers that don't support binary protocol
-    if driver_name in ['pymysql', 'mysql_connector']:
+@pytest.mark.usefixtures("setup_database")
+def test_select_1000_rows_binary(benchmark, connection, driver_name):
+    """Benchmark SELECT 1000 rows using binary protocol, statement prepared once (execute only)."""
+    if driver_name == 'pymysql':
         pytest.skip(f"{driver_name} doesn't support binary protocol")
-    
-    
-    async def select_1000_rows():
-        cursor = connection.cursor(binary=True)
-        if driver_name == 'mariadb' or driver_name == 'mariadb_c':
-            cursor.execute(SQL + " WHERE 1 = ?", (1,))
-        else:  # pymysql, mysql_connector
-            cursor.execute(SQL + " WHERE 1 = %s", (1,))
+    sql = _sql(driver_name)
+    cursor = binary_cursor(connection, driver_name)
+
+    def select_1000_rows():
+        cursor.execute(sql, (1,))
         rows = cursor.fetchall()
-        cursor.close()
         return len(rows)
-    
-    result = await async_benchmark(select_1000_rows)
-    return capture_benchmark_result(result)
+
+    benchmark(select_1000_rows)
+    cursor.close()

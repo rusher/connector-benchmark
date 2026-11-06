@@ -1,29 +1,34 @@
 use criterion::{criterion_group, criterion_main, Criterion};
 use mysql::*;
 use mysql::prelude::*;
-use sqlx::{mysql::MySqlPoolOptions, MySql, Pool, Row};
+use sqlx::{mysql::MySqlConnection, Connection as SqlxConnection, FromRow, Row};
 use tokio::runtime::Runtime;
-use mysql_async::{Conn as AsyncConn, Pool as AsyncPool, Opts as AsyncOpts};
-use mysql_async::prelude::*;
+use mysql_async::{Conn as AsyncConn, Opts as AsyncOpts};
 
 
-async fn create_connection_pool() -> Pool<MySql> {
+async fn create_sqlx_conn() -> MySqlConnection {
     let db_port = std::env::var("TEST_DB_PORT").unwrap_or("3306".to_string());
     let db_database = std::env::var("TEST_DB_DATABASE").unwrap_or("bench".to_string());
     let db_user = std::env::var("TEST_DB_USER").unwrap_or("root".to_string());
     let db_host = std::env::var("TEST_DB_HOST").unwrap_or("127.0.0.1".to_string());
     let db_password = std::env::var("TEST_DB_PASSWORD").unwrap_or("".to_string());
 
-    let connection_string = format!(
-        "mysql://{}:{}@{}:{}/{}",
-        db_user, db_password, db_host, db_port, db_database
-    );
+    // TEST_DB_SOCKET set: Unix domain socket instead of TCP
+    let connection_string = match std::env::var("TEST_DB_SOCKET") {
+        Ok(socket) if !socket.is_empty() => format!(
+            "mysql://{}:{}@localhost/{}?ssl-mode=disabled&socket={}",
+            db_user, db_password, db_database, socket
+        ),
+        _ => format!(
+            "mysql://{}:{}@{}:{}/{}?ssl-mode=disabled",
+            db_user, db_password, db_host, db_port, db_database
+        ),
+    };
 
-    MySqlPoolOptions::new()
-        .max_connections(1) // Equivalent to single connection in the mysql crate benchmark
-        .connect(&connection_string)
+    // single connection, like other connectors (a pool adds an acquire/release per query)
+    MySqlConnection::connect(&connection_string)
         .await
-        .expect("Failed to create connection pool")
+        .expect("Failed to create sqlx connection")
 }
 
 async fn create_mysql_async_conn() -> AsyncConn {
@@ -33,29 +38,20 @@ async fn create_mysql_async_conn() -> AsyncConn {
     let db_host = std::env::var("TEST_DB_HOST").unwrap_or("127.0.0.1".to_string());
     let db_password = std::env::var("TEST_DB_PASSWORD").unwrap_or("".to_string());
 
-    let connection_string = format!(
-        "mysql://{}:{}@{}:{}/{}?prefer_socket=false&stmt_cache_size=128",
-        db_user, db_password, db_host, db_port, db_database
-    );
+    // TEST_DB_SOCKET set: Unix domain socket instead of TCP
+    let connection_string = match std::env::var("TEST_DB_SOCKET") {
+        Ok(socket) if !socket.is_empty() => format!(
+            "mysql://{}:{}@localhost/{}?socket={}&prefer_socket=true&stmt_cache_size=128",
+            db_user, db_password, db_database, socket
+        ),
+        _ => format!(
+            "mysql://{}:{}@{}:{}/{}?prefer_socket=false&stmt_cache_size=128",
+            db_user, db_password, db_host, db_port, db_database
+        ),
+    };
 
     let opts = AsyncOpts::from_url(&connection_string).expect("Unable to parse connection string");
     AsyncConn::new(opts).await.expect("Failed to create async connection")
-}
-
-async fn create_mysql_async_pool() -> AsyncPool {
-    let db_port = std::env::var("TEST_DB_PORT").unwrap_or("3306".to_string());
-    let db_database = std::env::var("TEST_DB_DATABASE").unwrap_or("bench".to_string());
-    let db_user = std::env::var("TEST_DB_USER").unwrap_or("root".to_string());
-    let db_host = std::env::var("TEST_DB_HOST").unwrap_or("127.0.0.1".to_string());
-    let db_password = std::env::var("TEST_DB_PASSWORD").unwrap_or("".to_string());
-
-    let connection_string = format!(
-        "mysql://{}:{}@{}:{}/{}?prefer_socket=false&stmt_cache_size=128",
-        db_user, db_password, db_host, db_port, db_database
-    );
-
-    let opts = AsyncOpts::from_url(&connection_string).expect("Unable to parse connection string");
-    AsyncPool::new(opts)
 }
 
 fn criterion_benchmark(c: &mut Criterion) {
@@ -72,18 +68,22 @@ fn criterion_benchmark(c: &mut Criterion) {
     let db_user = std::env::var("TEST_DB_USER").unwrap_or("root".to_string());
     let db_host = std::env::var("TEST_DB_HOST").unwrap_or("127.0.0.1".to_string());
     let db_password = std::env::var("TEST_DB_PASSWORD").unwrap_or("".to_string());
+    // TEST_DB_SOCKET set: Unix domain socket instead of TCP
+    let db_socket = std::env::var("TEST_DB_SOCKET").ok().filter(|s| !s.is_empty());
     let opts =
         OptsBuilder::new()
             .user(Some(db_user))
             .db_name(Some(db_database))
             .pass(Some(db_password))
             .tcp_port(db_port.parse::<u16>().unwrap())
-            .ip_or_hostname(Some(db_host))
-            .prefer_socket(false)
+            .ip_or_hostname(Some(if db_socket.is_some() { "localhost".to_string() } else { db_host }))
+            .prefer_socket(db_socket.is_some())
+            .socket(db_socket)
             .stmt_cache_size(128);
     let mut conn = Conn::new(opts).expect("Connection");
-    let pool = runtime.block_on(create_connection_pool());
-    let asyncPool = runtime.block_on(create_mysql_async_pool());
+    let mut sconn = runtime.block_on(create_sqlx_conn());
+    // single connection: taking one from a pool each iteration made the statement cache useless
+    let mut aconn = runtime.block_on(create_mysql_async_conn());
 
 
     // DO 1 benchmark
@@ -95,7 +95,7 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("sqlx do 1", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let _ = sqlx::query("DO 1").execute(&pool).await.unwrap();
+                let _ = sqlx::raw_sql("DO 1").execute(&mut sconn).await.unwrap();
             })
         })
     });
@@ -103,9 +103,7 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async do 1", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
-                let _ = mysql_async::prelude::Queryable::query_drop(&mut conn, "DO 1").await.unwrap();
-                drop(conn);
+                let _ = mysql_async::prelude::Queryable::query_drop(&mut aconn, "DO 1").await.unwrap();
             })
         })
     });
@@ -120,14 +118,16 @@ fn criterion_benchmark(c: &mut Criterion) {
         let _ = conn.exec_drop(final_do1000, (0..1000).collect::<Vec<i32>>(),);
         conn.last_insert_id();
     }));
+    // sqlx 0.9 requires dynamic SQL to be explicitly marked as safe; Arc keeps per-iteration clone cheap
+    let sqlx_do_param: std::sync::Arc<str> = std::sync::Arc::from(final_do1000);
     group.bench_function("sqlx do 1000 param", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut query = sqlx::query(&do_param);
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sqlx_do_param.clone()));
                 for i in 0..1000 {
                     query = query.bind(i);
                 }
-                let _ = query.execute(&pool).await.unwrap();
+                let _ = query.execute(&mut sconn).await.unwrap();
             })
         })
     });
@@ -135,16 +135,14 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async do 1000 param", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
                 let params: Vec<i32> = (0..1000).collect();
-                let _ = mysql_async::prelude::Queryable::exec_drop(&mut conn, final_do1000, params).await.unwrap();
-                drop(conn);
+                let _ = mysql_async::prelude::Queryable::exec_drop(&mut aconn, final_do1000, params).await.unwrap();
             })
         })
     });
 
     group.bench_function("select 1", |b| b.iter(|| {
-        let val: mysql::Row = conn.query_first("SELECT 1, null").unwrap().expect("REASON");
+        let val: mysql::Row = conn.query_first("SELECT 1").unwrap().expect("REASON");
         for column in val.columns_ref() {
             column.name_str();
         }
@@ -154,11 +152,11 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("sqlx select 1", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let row: (i32, Option<String>) = sqlx::query_as("SELECT 1, null")
-                    .fetch_one(&pool)
+                let row = sqlx::raw_sql("SELECT 1")
+                    .fetch_one(&mut sconn)
                     .await
                     .unwrap();
-                row
+                row.get::<i32, _>(0)
             })
         })
     });
@@ -166,9 +164,7 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async select 1", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
-                let result: (i32, Option<String>) = mysql_async::prelude::Queryable::query_first(&mut conn, "SELECT 1, null").await.unwrap().unwrap();
-                drop(conn);
+                let result: (i32,) = mysql_async::prelude::Queryable::query_first(&mut aconn, "SELECT 1").await.unwrap().unwrap();
                 result.0
             })
         })
@@ -196,9 +192,24 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("sqlx select 1000 rows", |b| {
         b.iter(|| {
             runtime.block_on(async {
+                let rows: Vec<ResRow2> = sqlx::raw_sql("select * from 1000rows where 1 = 1")
+                    .fetch_all(&mut sconn)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|r| ResRow2::from_row(r).unwrap())
+                    .collect();
+                rows
+            })
+        })
+    });
+
+    group.bench_function("sqlx select 1000 rows binary", |b| {
+        b.iter(|| {
+            runtime.block_on(async {
                 let rows: Vec<ResRow2> = sqlx::query_as("SELECT * FROM 1000rows WHERE 1 = ?")
                     .bind(1)
-                    .fetch_all(&pool)
+                    .fetch_all(&mut sconn)
                     .await
                     .unwrap();
                 rows
@@ -209,15 +220,13 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async select 1000 rows", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
                 let rows: Vec<ResRow> = mysql_async::prelude::Queryable::query_map(
-                    &mut conn,
+                    &mut aconn,
                     "select * from 1000rows where 1 = 1",
                     |(id, val)| {
                         ResRow {id, val}
                     },
                 ).await.unwrap();
-                drop(conn);
                 rows
             })
         })
@@ -235,16 +244,14 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async select 1000 rows binary", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
                 let rows: Vec<ResRow> = mysql_async::prelude::Queryable::exec_map(
-                    &mut conn,
+                    &mut aconn,
                     "select * from 1000rows where 1 = ?",
                     (1,),
                     |(id, val)| {
                         ResRow {id, val}
                     },
                 ).await.unwrap();
-                drop(conn);
                 rows
             })
         })
@@ -498,10 +505,13 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("sqlx select 100 int columns", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let rows: Vec<Row100Columns2> = sqlx::query_as("SELECT * FROM test100")
-                    .fetch_all(&pool)
+                let rows: Vec<Row100Columns2> = sqlx::raw_sql("SELECT * FROM test100")
+                    .fetch_all(&mut sconn)
                     .await
-                    .unwrap();
+                    .unwrap()
+                    .iter()
+                    .map(|r| Row100Columns2::from_row(r).unwrap())
+                    .collect();
                 rows
             })
         })
@@ -511,9 +521,8 @@ fn criterion_benchmark(c: &mut Criterion) {
     group.bench_function("mysql_async select 100 int columns", |b| {
         b.iter(|| {
             runtime.block_on(async {
-                let mut conn = asyncPool.get_conn().await.unwrap();
                 let rows: Vec<Row100Columns> = mysql_async::prelude::Queryable::query_map(
-                    &mut conn,
+                    &mut aconn,
                     "SELECT * FROM test100",
                     |row: mysql_async::Row| {
                         Row100Columns {
@@ -621,7 +630,6 @@ fn criterion_benchmark(c: &mut Criterion) {
                     },
                 ).await.unwrap();
                 
-                drop(conn);
                 rows
             })
         })

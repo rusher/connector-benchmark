@@ -123,10 +123,12 @@ installation_odbc () {
   echo "Setup=/usr/local/lib/mariadb/libmaodbc.so" | sudo tee -a /etc/odbcinst.ini
   echo "FileUsage=1" | sudo tee -a /etc/odbcinst.ini
   echo "" | sudo tee -a /etc/odbcinst.ini
+  # library name contains the major version (libmyodbc9w.so, libmyodbc26w.so, ...)
+  MYSQL_ODBC_LIB=$(ls /usr/local/lib/libmyodbc*w.so | head -n 1)
   echo "[MySQL ODBC]" | sudo tee -a /etc/odbcinst.ini
   echo "Description=MySQL ODBC Driver" | sudo tee -a /etc/odbcinst.ini
-  echo "Driver=/usr/local/lib/libmyodbc9w.so" | sudo tee -a /etc/odbcinst.ini
-  echo "Setup=/usr/local/lib/libmyodbc9w.so" | sudo tee -a /etc/odbcinst.ini
+  echo "Driver=${MYSQL_ODBC_LIB}" | sudo tee -a /etc/odbcinst.ini
+  echo "Setup=${MYSQL_ODBC_LIB}" | sudo tee -a /etc/odbcinst.ini
   echo "FileUsage=1" | sudo tee -a /etc/odbcinst.ini
   
   # Update library cache
@@ -134,7 +136,7 @@ installation_odbc () {
   
   echo "MariaDB ODBC driver installed at /usr/local/lib/mariadb/libmaodbc.so"
   echo "ODBC driver registered as 'MariaDB ODBC'"
-  echo "MySQL ODBC driver installed at /usr/local/lib/libmyodbc9w.so"
+  echo "MySQL ODBC driver installed at ${MYSQL_ODBC_LIB}"
   echo "ODBC driver registered as 'MySQL ODBC'"
 }
 
@@ -233,9 +235,9 @@ installation_go () {
   ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null || true
   
   # Download and install Go
-  wget https://go.dev/dl/go1.21.0.linux-amd64.tar.gz
+  wget https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
   rm -rf /usr/local/go
-  tar -C /usr/local -xzf go1.21.0.linux-amd64.tar.gz
+  tar -C /usr/local -xzf go1.27.3.linux-amd64.tar.gz
   
   # Add Go to PATH
   export PATH="$PATH:/usr/local/go/bin"
@@ -283,6 +285,8 @@ installation_nodejs () {
     git checkout develop
   fi
   npm install
+  # connector is distributed from a build step (dist/promise.cjs)
+  npm run build --if-present
   cd $PROJ_PATH/scripts/node
   npm install
 }
@@ -339,13 +343,11 @@ installation_dotnet () {
   mkdir -p ~/.ssh
   ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null || true
   
-  # Install .NET 8.0 SDK (9.0 not yet available for Ubuntu 24.04)
-  wget https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
-  dpkg -i packages-microsoft-prod.deb
-  rm packages-microsoft-prod.deb
-  
-  apt update
-  apt install -y dotnet-sdk-8.0
+  # Install .NET 10.0 SDK (LTS) with the official install script, independent of distribution packages
+  wget https://dot.net/v1/dotnet-install.sh -O dotnet-install.sh
+  bash dotnet-install.sh --channel 10.0 --install-dir /usr/share/dotnet
+  rm dotnet-install.sh
+  ln -sf /usr/share/dotnet/dotnet /usr/bin/dotnet
   
   # Verify installation
   dotnet --version
@@ -357,11 +359,11 @@ installation_dotnet () {
   then
     cd MySqlConnector
     git fetch --all --tags
-    git checkout tags/2.3.7  # Latest version compatible with .NET 8.0
+    git checkout tags/2.6.2
   else
     git clone https://github.com/mysql-net/MySqlConnector.git
     cd MySqlConnector
-    git checkout tags/2.3.7  # Latest version compatible with .NET 8.0
+    git checkout tags/2.6.2
   fi
   
   # Restore dependencies for the benchmark project
@@ -417,6 +419,7 @@ launch_python_bench () {
     python run_benchmarks.py --driver async-mariadb --json $PROJ_PATH/bench_results_python_async-mariadb_results.json
     python run_benchmarks.py --driver pymysql --json $PROJ_PATH/bench_results_python_pymysql_results.json
     python run_benchmarks.py --driver mysql_connector --json $PROJ_PATH/bench_results_python_mysql_connector_results.json
+    python run_benchmarks.py --driver mysql_connector_pure --json $PROJ_PATH/bench_results_python_mysql_connector_pure_results.json
     python run_benchmarks.py --driver mysql_connector_async --json $PROJ_PATH/bench_results_python_mysql_connector_async_results.json
     python run_benchmarks.py --driver asyncmy --json $PROJ_PATH/bench_results_python_asyncmy_results.json
     python run_benchmarks.py --driver aiomysql --json $PROJ_PATH/bench_results_python_aiomysql_results.json
@@ -429,11 +432,11 @@ launch_c_bench () {
   if [ -n "$TYPE" ] ; then
     case $TYPE in
       mariadb)
-        g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -I/usr/local/include/mariadb -I/usr/local/include/mariadb/mysql -L/usr/local/lib/mariadb/ -lmariadb -lbenchmark -lpthread -o main-benchmark
+        g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -I/usr/local/include/mariadb -I/usr/local/include/mariadb/mysql -L/usr/local/lib/mariadb/ -lmariadb -lbenchmark -lpthread -o main-benchmark
         ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_c_mariadb_results.json
         ;;
       mysql)
-        g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DBENCHMARK_MYSQL -lmysqlclient -o main-benchmark
+        g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DBENCHMARK_MYSQL -lmysqlclient -o main-benchmark
         ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_c_mysql.json
         ;;
       *)
@@ -442,9 +445,9 @@ launch_c_bench () {
         ;;
     esac
   else
-    g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -I/usr/local/include/mariadb -I/usr/local/include/mariadb/mysql -L/usr/local/lib/mariadb/ -lmariadb -lbenchmark -lpthread -o main-benchmark
+    g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -I/usr/local/include/mariadb -I/usr/local/include/mariadb/mysql -L/usr/local/lib/mariadb/ -lmariadb -lbenchmark -lpthread -o main-benchmark
     ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_c_mariadb.json
-    g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DBENCHMARK_MYSQL -lmysqlclient -o main-benchmark
+    g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DBENCHMARK_MYSQL -lmysqlclient -o main-benchmark
     ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_c_mysql.json
   fi
 
@@ -452,7 +455,7 @@ launch_c_bench () {
 
 launch_odbc_bench () {
   cd $PROJ_PATH/scripts/odbc
-  g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -lodbc -o main-benchmark
+  g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -lodbc -o main-benchmark
   
   # Run benchmarks with MariaDB ODBC driver
   export ODBC_DRIVER_NAME="MariaDB ODBC"
@@ -468,11 +471,11 @@ launch_cpp_bench () {
   if [ -n "$TYPE" ] ; then
     case $TYPE in
       mariadb)
-        g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -L/usr/local/lib/mariadb/ -lbenchmark -lpthread -lmariadbcpp -o main-benchmark
+        g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -L/usr/local/lib/mariadb/ -lbenchmark -lpthread -lmariadbcpp -o main-benchmark
         ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_cpp_mariadb.json
         ;;
       mysql)
-        g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DMYSQL -lmysqlcppconn -o main-benchmark
+        g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DMYSQL -lmysqlcppconn -o main-benchmark
         ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_cpp_mysql.json
         ;;
       *)
@@ -481,9 +484,9 @@ launch_cpp_bench () {
         ;;
     esac
   else
-    g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -L/usr/local/lib/mariadb/ -lbenchmark -lpthread -lmariadbcpp -o main-benchmark
+    g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -L/usr/local/lib/mariadb/ -lbenchmark -lpthread -lmariadbcpp -o main-benchmark
     ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_cpp_mariadb.json
-    g++ main-benchmark.cc -std=c++17 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DMYSQL -lmysqlcppconn -o main-benchmark
+    g++ main-benchmark.cc -std=c++17 -O2 -isystem $PROJ_PATH/repo/benchmark/include -L$PROJ_PATH/repo/benchmark/build/src -lbenchmark -lpthread -DMYSQL -lmysqlcppconn -o main-benchmark
     ./main-benchmark --benchmark_repetitions=30 --benchmark_time_unit=us --benchmark_min_warmup_time=10 --benchmark_counters_tabular=true --benchmark_format=json --benchmark_out=$PROJ_PATH/bench_results_cpp_mysql.json
   fi
 }
@@ -551,8 +554,10 @@ export TEST_DB_USER=root
 export TEST_DB_DATABASE=bench
 export TEST_OTHER=
 export TEST_DB_THREAD=1
+# Unix domain socket path; when set, all connectors use it instead of TCP (option -k)
+export TEST_DB_SOCKET=
 
-while getopts ":l:t:isp:h:d:u:w:" flag; do
+while getopts ":l:t:isp:h:d:u:w:k:" flag; do
   case "${flag}" in
     l) export LANGUAGE=${OPTARG};;
     t) export TYPE=${OPTARG};;
@@ -563,6 +568,7 @@ while getopts ":l:t:isp:h:d:u:w:" flag; do
     d) export TEST_DB_DATABASE=${OPTARG};;
     u) export TEST_DB_USER=${OPTARG};;
     w) export TEST_DB_PASSWORD=${OPTARG};;
+    k) export TEST_DB_SOCKET=${OPTARG};;
   esac
 done
 
@@ -576,6 +582,7 @@ echo "TEST_DB_USER: ${TEST_DB_USER}"
 echo "TEST_DB_DATABASE: ${TEST_DB_DATABASE}"
 echo "TEST_DB_PASSWORD: ${TEST_DB_PASSWORD}"
 echo "TEST_USE_SSL: ${TEST_USE_SSL}"
+echo "TEST_DB_SOCKET: ${TEST_DB_SOCKET}"
 
 
 if [[ $INSTALLATION == true ]]; then

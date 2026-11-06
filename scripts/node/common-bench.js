@@ -34,6 +34,8 @@ if (process.env.TEST_DB_PASSWORD) baseConfig['password'] = process.env.TEST_DB_P
 if (process.env.TEST_DB_DATABASE) baseConfig['database'] = process.env.TEST_DB_DATABASE;
 if (process.env.TEST_DB_PORT) baseConfig['port'] = parseInt(process.env.TEST_DB_PORT, 10);
 if (process.env.TEST_USE_SSL && process.env.TEST_USE_SSL === 'true') baseConfig['ssl'] = { rejectUnauthorized: false };
+// Unix domain socket instead of TCP (socketPath takes precedence over host/port in mariadb, mysql2 and mysql)
+if (process.env.TEST_DB_SOCKET) baseConfig['socketPath'] = process.env.TEST_DB_SOCKET;
 
 const config = Object.assign({}, baseConfig, { trace: false });
 console.log(config);

@@ -111,7 +111,6 @@ if(os.path.exists('./bench_results_go.txt') and (filter_languages is None or 'go
             
             # Convert ns/op to operations per second (1 second = 1,000,000,000 ns)
             if len(parts) >= 4 and "ns/op" == parts[3]:
-                print(parts[2])
                 ns_per_op = float(parts[2])
                 val = around(1000000000 / ns_per_op)
             
@@ -261,6 +260,9 @@ def parseBenchResults(file, connType, language):
                 elif "DO 1000 params - BINARY execute only/" in i['name']:
                     bench = DO_1000
                     type = BINARY_EXECUTE_ONLY
+                elif "DO 1000 params - TEXT/" in i['name']:
+                    bench = DO_1000
+                    type = TEXT
                 # ODBC benchmark names
                 elif "BM_SELECT_1/" in i['name']:
                     bench = SELECT_1
@@ -291,11 +293,13 @@ def parseBenchResults(file, connType, language):
                     bench = SELECT_100
                     type = TEXT
                 elif "do 1000 parameters/" in i['name']:
+                    # prepared once per connection
                     bench = DO_1000
-                    type = TEXT
+                    type = BINARY_EXECUTE_ONLY
                 elif "batch 100 insert of 100 chars/" in i['name']:
+                    # prepare + 100 executes, like C "insert batch looping execute"
                     bench = BATCH_100
-                    type = TEXT
+                    type = BINARY
                 else:
                     print("bench not recognized : " + i['name'])
 
@@ -414,6 +418,14 @@ if filter_languages is None or 'php' in filter_languages:
     parseBenchResults("./bench_results_php.json", "mysqli", "php")
 
 
+# Column labels for drivers whose result file name doesn't tell the implementation
+PYTHON_DISPLAY_NAMES = {
+    'mariadb': 'mariadb(py)',
+    'mariadb_c': 'mariadb(C)',
+    'mysql_connector': 'mysqlconn(C)',
+    'mysql_connector_pure': 'mysqlconn(py)',
+}
+
 def parsePythonBenchResults(file, connType):
     if(os.path.exists(file)):
         f = open(file, 'r')
@@ -465,6 +477,9 @@ def parsePythonBenchResults(file, connType):
             elif "test_select_100_cols_async[" in test_name:
                 bench = SELECT_100
                 type = TEXT
+            elif "test_select_100_cols_binary_prepare[" in test_name:
+                bench = SELECT_100
+                type = BINARY
             elif "test_select_100_cols_binary[" in test_name:
                 bench = SELECT_100
                 type = BINARY_EXECUTE_ONLY
@@ -506,7 +521,7 @@ def parsePythonBenchResults(file, connType):
                     res[bench] = {}
                 if not type in res[bench]:
                     res[bench][type] = {}
-                res[bench][type]['python ' + connType] = val
+                res[bench][type]['python ' + PYTHON_DISPLAY_NAMES.get(connType, connType)] = val
 
         f.close()
 
@@ -516,6 +531,7 @@ if filter_languages is None or 'python' in filter_languages:
     parsePythonBenchResults("bench_results_python_async-mariadb_results.json", "async-mariadb")
     parsePythonBenchResults("bench_results_python_pymysql_results.json", "pymysql")
     parsePythonBenchResults("bench_results_python_mysql_connector_results.json", "mysql_connector")
+    parsePythonBenchResults("bench_results_python_mysql_connector_pure_results.json", "mysql_connector_pure")
     parsePythonBenchResults("bench_results_python_mysql_connector_async_results.json", "mysql_connector_async")
     parsePythonBenchResults("bench_results_python_asyncmy_results.json", "asyncmy")
     parsePythonBenchResults("bench_results_python_aiomysql_results.json", "aiomysql")
@@ -535,7 +551,7 @@ ASYNC_DRIVERS = [
 # - C: mysql, mariadb (sync)
 # - Go: (sync)
 # - Rust: mysql (sync version)
-# - Python: mariadb, mariadb_c, pymysql, mysql_connector (sync)
+# - Python: mariadb, mariadb_c, pymysql, mysql_connector, mysql_connector_pure (sync)
 
 def is_async_driver(connType):
     """Check if a connector type is an async driver."""

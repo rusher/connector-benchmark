@@ -11,19 +11,21 @@ Benchmark batch inserting 100 rows using async connection.
 
 import pytest
 from conftest import get_async_cursor
+from test_bench_insert_batch import random_string
 
 
 @pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=200, warmup_rounds=50)
+@pytest.mark.async_benchmark(rounds=1000, warmup_rounds=100)
 async def test_insert_batch_async(async_benchmark, async_connection, driver_name, setup_database, capture_benchmark_result):
     """Benchmark batch INSERT of 100 rows using async connection."""
     
     # Prepare data
-    data = [('a' * 100,) for _ in range(100)]
+    # same data as sync benchmark and other connectors
+    s = random_string(100)
+    data = [(s,) for _ in range(100)]
     
     async def insert_batch():
         async with get_async_cursor(async_connection, driver_name) as cursor:
-            await cursor.execute("TRUNCATE TABLE perfTestTextBatch")
             if driver_name == 'async-mariadb':
                 await cursor.executemany("INSERT INTO perfTestTextBatch(t0) VALUES (?)", data)
             else:  # mysql_connector_async, asyncmy use %s

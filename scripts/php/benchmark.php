@@ -3,9 +3,12 @@
 // Configuration from environment variables
 $host = getenv('TEST_DB_HOST') ?: 'localhost';
 $port = getenv('TEST_DB_PORT') ?: 3306;
-$database = getenv('TEST_DB_DATABASE') ?: 'testj';
+$database = getenv('TEST_DB_DATABASE') ?: 'bench';
 $user = getenv('TEST_DB_USER') ?: 'root';
 $password = getenv('TEST_DB_PASSWORD') ?: '';
+// Unix domain socket instead of TCP (mysqli only uses the socket when host is 'localhost')
+$socket = getenv('TEST_DB_SOCKET') ?: null;
+if ($socket) { $host = 'localhost'; }
 
 // Benchmark configuration
 $warmupIterations = 100;
@@ -26,7 +29,7 @@ $benchmarks = [
 $results = ['benchmarks' => []];
 
 echo "Starting PHP benchmarks...\n";
-echo "Connecting to $user@$host:$port/$database\n\n";
+echo "Connecting to $user@$host:$port/$database" . ($socket ? " via socket $socket" : "") . "\n\n";
 
 foreach ($benchmarks as $benchmarkFile) {
     if (!file_exists($benchmarkFile)) {
@@ -44,7 +47,7 @@ foreach ($benchmarks as $benchmarkFile) {
     
     for ($rep = 0; $rep < $repetitions; $rep++) {
         // Create fresh connection for each repetition
-        $conn = new mysqli($host, $user, $password, $database, $port);
+        $conn = new mysqli($host, $user, $password, $database, $port, $socket);
         
         if ($conn->connect_error) {
             die("Connection failed: " . $conn->connect_error);

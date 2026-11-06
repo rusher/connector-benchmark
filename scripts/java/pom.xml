@@ -11,9 +11,9 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <jmh.version>1.34</jmh.version>
-        <mysql-connector-java.version>9.5.0</mysql-connector-java.version>
-        <mariadb-connector-java.version>3.5.6</mariadb-connector-java.version>
+        <jmh.version>1.37</jmh.version>
+        <mysql-connector-java.version>26.10.0</mysql-connector-java.version>
+        <mariadb-connector-java.version>4.0.1-SNAPSHOT</mariadb-connector-java.version>
     </properties>
 
     <repositories>
@@ -83,6 +83,14 @@
                 <configuration>
                     <source>21</source>
                     <target>21</target>
+                    <!-- JDK 23+ no longer runs classpath annotation processors implicitly -->
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.openjdk.jmh</groupId>
+                            <artifactId>jmh-generator-annprocess</artifactId>
+                            <version>${jmh.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
                 </configuration>
             </plugin>
         </plugins>
@@ -109,9 +117,21 @@
             <version>${mariadb-connector-java.version}</version>
         </dependency>
         <dependency>
+            <!-- Unix domain socket factory for Connector/J for MySQL (used when TEST_DB_SOCKET is set) -->
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-mysql</artifactId>
+            <version>2.10.1</version>
+        </dependency>
+        <dependency>
+            <!-- native JNI library for junixsocket (not a transitive dependency of junixsocket-mysql) -->
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-native-common</artifactId>
+            <version>2.10.1</version>
+        </dependency>
+        <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
-            <version>5.1.0</version>
+            <version>7.1.0</version>
         </dependency>
     </dependencies>
 </project>

@@ -22,6 +22,14 @@ func getEnv(key, defaultValue string) string {
 	return value
 }
 
+// address returns the DSN network part: unix(<socket>) when TEST_DB_SOCKET is set, tcp(host:port) otherwise
+func address(host, port string) string {
+	if socket := getEnv("TEST_DB_SOCKET", ""); socket != "" {
+		return fmt.Sprintf("unix(%s)", socket)
+	}
+	return fmt.Sprintf("tcp(%s:%s)", host, port)
+}
+
 func initDB(interpolateParams bool) *sql.DB {
 	// Get database connection parameters from environment variables
 	host := getEnv("TEST_DB_HOST", "localhost")
@@ -33,8 +41,8 @@ func initDB(interpolateParams bool) *sql.DB {
 	if interpolateParams {
 	    interpolateParamsStr = "1"
 	}
-	// Create DSN
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?interpolateParams=%s", user, password, host, port, database, interpolateParamsStr)
+	// Create DSN (TEST_DB_SOCKET set: connect through the Unix domain socket instead of TCP)
+	dsn := fmt.Sprintf("%s:%s@%s/%s?tls=false&interpolateParams=%s", user, password, address(host, port), database, interpolateParamsStr)
 
 	// Connect to database
 	db, err := sql.Open("mysql", dsn)
@@ -45,13 +53,18 @@ func initDB(interpolateParams bool) *sql.DB {
 
 	// Set connection pool parameters
 	db.SetMaxOpenConns(1)
+	// connection is opened lazily: open it now so it's not part of the measured time
+	if err := db.Ping(); err != nil {
+		fmt.Printf("Error connecting to database: %v\n", err)
+		os.Exit(1)
+	}
 	return db
 }
 
 // benchmarkSelect1 benchmarks a simple "SELECT 1" query
 func BenchmarkSelect1(b *testing.B) {
 	db := initDB(false)
-	b.StartTimer()
+	b.ResetTimer()
 
 	var result int
 	for n := 0; n < b.N; n++ {
@@ -66,7 +79,7 @@ func BenchmarkSelect1(b *testing.B) {
 
 func BenchmarkDo1(b *testing.B) {
 	db := initDB(false)
-	b.StartTimer()
+	b.ResetTimer()
 
 	for n := 0; n < b.N; n++ {
 		_, err := db.Exec("DO 1")
@@ -80,8 +93,9 @@ func BenchmarkDo1(b *testing.B) {
 }
 
 func BenchmarkSelect1000Rows(b *testing.B) {
-	db := initDB(false)
-	b.StartTimer()
+	// interpolateParams to use text protocol: without it, a query with args is prepared+executed+closed
+	db := initDB(true)
+	b.ResetTimer()
 
 	for n := 0; n < b.N; n++ {
 		rows, err := db.Query("SELECT * FROM 1000rows WHERE 1 = ?", 1)
@@ -107,7 +121,7 @@ func BenchmarkSelect1000Rows(b *testing.B) {
 
 func BenchmarkSelect1000RowsBinary(b *testing.B) {
 	db := initDB(false)
-	b.StartTimer()
+	b.ResetTimer()
 
 	stmt, err := db.Prepare("SELECT * FROM 1000rows WHERE 1 = ?")
 	if err != nil {
@@ -138,7 +152,7 @@ func BenchmarkSelect1000RowsBinary(b *testing.B) {
 
 func BenchmarkSelect100Int(b *testing.B) {
 	db := initDB(false)
-	b.StartTimer()
+	b.ResetTimer()
 
 	for n := 0; n < b.N; n++ {
 		rows, err := db.Query("SELECT * FROM test100")
@@ -171,7 +185,7 @@ func BenchmarkSelect100Int(b *testing.B) {
 
 func BenchmarkSelect100IntBinary(b *testing.B) {
 	db := initDB(false)
-	b.StartTimer()
+	b.ResetTimer()
 	stmt, err := db.Prepare("SELECT * FROM test100")
 	if err != nil {
 		b.Fatalf("Failed to prepare statement: %v", err)
@@ -222,7 +236,7 @@ func BenchmarkDo1000Params(b *testing.B) {
         args[i] = i + 1
     }
 
-	b.StartTimer()
+	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
 		_, err := db.Exec(sql, args...)
 		if err != nil {
@@ -250,7 +264,7 @@ func BenchmarkDo1000ParamsBinary(b *testing.B) {
         args[i] = i + 1
     }
 
-	b.StartTimer()
+	b.ResetTimer()
 	// Prepare the statement once before the benchmark loop
 	stmt, err := db.Prepare(sql)
 	if err != nil {
@@ -278,7 +292,7 @@ func BenchmarkSelect1Pool(b *testing.B) {
 	password := getEnv("TEST_DB_PASSWORD", "")
 	database := getEnv("TEST_DB_DATABASE", "bench")
 
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s", user, password, host, port, database)
+	dsn := fmt.Sprintf("%s:%s@%s/%s?tls=false", user, password, address(host, port), database)
 
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {

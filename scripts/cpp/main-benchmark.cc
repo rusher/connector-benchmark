@@ -18,6 +18,8 @@ std::string DB_PORT = GetEnvironmentVariableOrDefault("TEST_DB_PORT", "3306");
 std::string DB_DATABASE = GetEnvironmentVariableOrDefault("TEST_DB_DATABASE", "bench");
 std::string DB_USER = GetEnvironmentVariableOrDefault("TEST_DB_USER", "root");
 std::string DB_HOST = GetEnvironmentVariableOrDefault("TEST_DB_HOST", "localhost");
+// when set, connect through this Unix domain socket instead of TCP
+std::string DB_SOCKET = GetEnvironmentVariableOrDefault("TEST_DB_SOCKET", "");
 std::string DB_PASSWORD = GetEnvironmentVariableOrDefault("TEST_DB_PASSWORD", "");
 bool DB_SSL = GetEnvironmentVariableOrDefault("TEST_USE_SSL", "false") == "true";
 
@@ -33,7 +35,13 @@ sql::Connection* connect(std::string options) {
         driver = sql::mariadb::get_driver_instance();
 
          // Establish Connection
-         con = driver->connect("tcp://" + DB_HOST + ":" + DB_PORT + "/" + DB_DATABASE  + (DB_SSL ? "?useTls=true" : "?") + options, DB_USER, DB_PASSWORD);
+         // C/C 3.4+ negotiates TLS whenever server certificate verification is on,
+         // so trustServerCertificate is required to really disable TLS
+         // localSocket makes Connector/C++ use the Unix domain socket (host part is then ignored)
+         std::string url = DB_SOCKET.empty()
+             ? "tcp://" + DB_HOST + ":" + DB_PORT + "/" + DB_DATABASE + (DB_SSL ? "?useTls=true" : "?useTls=false&trustServerCertificate=true")
+             : "jdbc:mariadb://localhost/" + DB_DATABASE + "?localSocket=" + DB_SOCKET + (DB_SSL ? "&useTls=true" : "&useTls=false&trustServerCertificate=true");
+         con = driver->connect(url + options, DB_USER, DB_PASSWORD);
          return con;
 
      } catch(sql::SQLException& e){
@@ -61,10 +69,20 @@ sql::Connection* connect(std::string options) {
         driver = get_driver_instance();
          //sql::mariadb::get_driver_instance();
 
-        // Configure Connection
+        // Configure Connection (MariaDB-specific URL options are not supported here)
+        sql::ConnectOptionsMap props;
+        // "unix://<path>" makes MySQL Connector/C++ (JDBC API) use the Unix domain socket
+        props["hostName"] = DB_SOCKET.empty() ? "tcp://" + DB_HOST + ":" + DB_PORT : "unix://" + DB_SOCKET;
+        props["userName"] = DB_USER;
+        props["password"] = DB_PASSWORD;
+        props["schema"] = DB_DATABASE;
+        props["OPT_SSL_MODE"] = DB_SSL ? sql::SSL_MODE_REQUIRED : sql::SSL_MODE_DISABLED;
+        // optional: authentication plugin location when the connector isn't installed in its default path
+        const char* pluginDir = getenv("TEST_MYSQL_PLUGIN_DIR");
+        if (pluginDir) props["pluginDir"] = pluginDir;
 
          // Establish Connection
-         con = driver->connect("tcp://" + DB_HOST + ":" + DB_PORT + "/" + DB_DATABASE  + (DB_SSL ? "?useTls=true" + options: (options == "") ? "" : "?"), DB_USER, DB_PASSWORD);
+         con = driver->connect(props);
          return con;
 
      } catch(sql::SQLException& e){
@@ -194,6 +212,28 @@ static void setup_select_100_cols(const benchmark::State& state) {
 
 void select_100_cols(benchmark::State& state, sql::Connection* conn) {
     try {
+        // text protocol: MySQL Connector/C++ prepareStatement() is always server-side
+        sql::Statement *stmt;
+        sql::ResultSet *res;
+
+        stmt = conn->createStatement();
+        res = stmt->executeQuery("select * FROM test100");
+        // Loop through results
+        int val;
+        while (res->next()) {
+            for (int i=1; i<=100; i++)
+               benchmark::DoNotOptimize(val = res->getInt(i));
+               benchmark::ClobberMemory();
+        }
+        delete res;
+        delete stmt;
+    } catch(sql::SQLException& e){
+        state.SkipWithError(e.what());
+    }
+}
+
+void select_100_cols_prepare(benchmark::State& state, sql::Connection* conn) {
+    try {
         sql::PreparedStatement *prep_stmt;
         sql::ResultSet *res;
 
@@ -229,7 +269,7 @@ static void BM_SELECT_100_COLS_SRV_PREPARED(benchmark::State& state) {
   sql::Connection *conn = connect("&useServerPrepStmts=true");
   int numOperation = 0;
   for (auto _ : state) {
-    select_100_cols(state, conn);
+    select_100_cols_prepare(state, conn);
     numOperation++;
   }
   state.counters[OPERATION_PER_SECOND_LABEL] = benchmark::Counter(numOperation, benchmark::Counter::kIsRate);
@@ -241,21 +281,60 @@ BENCHMARK(BM_SELECT_100_COLS)->Name(TYPE + " SELECT 100 int cols")->Threads(MAX_
 BENCHMARK(BM_SELECT_100_COLS_SRV_PREPARED)->Name(TYPE + " SELECT 100 int cols - BINARY prepare+execute+close")->Threads(MAX_THREAD)->UseRealTime();
 #endif
 
+// connection using server-side prepared statements
+// (MySQL Connector/C++ prepareStatement() is always server-side, MariaDB needs useServerPrepStmts)
+sql::Connection* connect_server_prepare() {
+#ifndef MYSQL
+  return connect("&useServerPrepStmts=true");
+#else
+  return connect("");
+#endif
+}
 
-void do_1000_params(benchmark::State& state, sql::Connection* conn) {
+static void BM_SELECT_1000_ROWS_BINARY(benchmark::State& state) {
+  sql::Connection *conn = connect_server_prepare();
+  // prepared once, execute only
+  sql::PreparedStatement *prep_stmt = conn->prepareStatement("select * from 1000rows where 1 = ?");
+  int numOperation = 0;
+  for (auto _ : state) {
+    try {
+      prep_stmt->setInt(1, 1);
+      sql::ResultSet *res = prep_stmt->executeQuery();
+      int val1;
+      sql::SQLString val2;
+      while (res->next()) {
+        benchmark::DoNotOptimize(val1 = res->getInt(1));
+        benchmark::DoNotOptimize(val2 = res->getString(2));
+        benchmark::ClobberMemory();
+      }
+      delete res;
+    } catch(sql::SQLException& e){
+      state.SkipWithError(e.what());
+      break;
+    }
+    numOperation++;
+  }
+  state.counters[OPERATION_PER_SECOND_LABEL] = benchmark::Counter(numOperation, benchmark::Counter::kIsRate);
+  delete prep_stmt;
+  delete conn;
+}
+
+BENCHMARK(BM_SELECT_1000_ROWS_BINARY)->Name(TYPE + " SELECT 1000 rows (int + char(32)) - BINARY")->Threads(MAX_THREAD)->UseRealTime();
+
+std::string do_1000_sql() {
+  std::string sql = "DO ?";
+  for (int i = 1; i < 1000; i++) sql += ",?";
+  return sql;
+}
+
+#ifndef MYSQL
+// MariaDB client-side prepared statement (default useServerPrepStmts=false): text protocol
+void do_1000_params_text(benchmark::State& state, sql::Connection* conn) {
      try {
-         sql::PreparedStatement *prep_stmt;
-         sql::ResultSet *res;
-
-         // Create a new Statement
-         prep_stmt = conn->prepareStatement(
-            "DO ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
-         );
+         sql::PreparedStatement *prep_stmt = conn->prepareStatement(do_1000_sql());
          for (int i=1; i<=1000; i++) {
             prep_stmt->setInt(i, i);
          }
-
-         // Execute query
          prep_stmt->execute();
          delete prep_stmt;
     } catch(sql::SQLException& e){
@@ -263,18 +342,43 @@ void do_1000_params(benchmark::State& state, sql::Connection* conn) {
     }
 }
 
-static void BM_DO_1000_PARAMS(benchmark::State& state) {
+static void BM_DO_1000_PARAMS_TEXT(benchmark::State& state) {
   sql::Connection *conn = connect("");
   int numOperation = 0;
   for (auto _ : state) {
-    do_1000_params(state, conn);
+    do_1000_params_text(state, conn);
     numOperation++;
   }
   state.counters[OPERATION_PER_SECOND_LABEL] = benchmark::Counter(numOperation, benchmark::Counter::kIsRate);
   delete conn;
 }
 
-BENCHMARK(BM_DO_1000_PARAMS)->Name(TYPE + " DO 1000 params")->Threads(MAX_THREAD)->UseRealTime();
+BENCHMARK(BM_DO_1000_PARAMS_TEXT)->Name(TYPE + " DO 1000 params - TEXT")->Threads(MAX_THREAD)->UseRealTime();
+#endif
+
+static void BM_DO_1000_PARAMS_BINARY(benchmark::State& state) {
+  sql::Connection *conn = connect_server_prepare();
+  // prepared once, execute only
+  sql::PreparedStatement *prep_stmt = conn->prepareStatement(do_1000_sql());
+  int numOperation = 0;
+  for (auto _ : state) {
+    try {
+      for (int i=1; i<=1000; i++) {
+        prep_stmt->setInt(i, i);
+      }
+      prep_stmt->execute();
+    } catch(sql::SQLException& e){
+      state.SkipWithError(e.what());
+      break;
+    }
+    numOperation++;
+  }
+  state.counters[OPERATION_PER_SECOND_LABEL] = benchmark::Counter(numOperation, benchmark::Counter::kIsRate);
+  delete prep_stmt;
+  delete conn;
+}
+
+BENCHMARK(BM_DO_1000_PARAMS_BINARY)->Name(TYPE + " DO 1000 params - BINARY execute only")->Threads(MAX_THREAD)->UseRealTime();
 
 #ifndef MYSQL
 
@@ -335,7 +439,8 @@ BENCHMARK(BM_DO_1000_PARAMS)->Name(TYPE + " DO 1000 params")->Threads(MAX_THREAD
     }
 
     static void BM_INSERT_BATCH_WITH_PREPARE(benchmark::State& state) {
-      sql::Connection *conn = connect("&useServerPrepStmts=true");
+      // useBulkStmts=false, else executeBatch() sends one bulk command instead of looping
+      sql::Connection *conn = connect("&useServerPrepStmts=true&useBulkStmts=false");
       int numOperation = 0;
       for (auto _ : state) {
         insert_batch_with_prepare(state, conn);

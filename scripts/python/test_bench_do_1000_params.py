@@ -11,48 +11,39 @@ Benchmark parameter binding with many parameters.
 
 import pytest
 
+from conftest import binary_cursor
 
-# Build SQL with 1000 parameters
-SQL = "DO " + ",".join(["?" if i == 0 else "?" for i in range(1000)])
+
+SQL = "DO " + ",".join(["?" for _ in range(1000)])
 SQL_PERCENT = "DO " + ",".join(["%s" for _ in range(1000)])
+PARAMS = list(range(1, 1001))
 
 
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=100, warmup_rounds=10)
-async def test_do_1000_params_text(async_benchmark, connection, driver_name, capture_benchmark_result):
+def _sql(driver_name):
+    return SQL if driver_name in ('mariadb', 'mariadb_c') else SQL_PERCENT
+
+
+def test_do_1000_params_text(benchmark, connection, driver_name):
     """Benchmark DO with 1000 parameters using text protocol."""
-    
-    params = list(range(1, 1001))
-    
+    sql = _sql(driver_name)
     cursor = connection.cursor()
-    async def do_1000_params():
-        if driver_name == 'mariadb' or driver_name == 'mariadb_c':
-            cursor.execute(SQL, params)
-        else:  # pymysql
-            cursor.execute(SQL_PERCENT, params)
-    
-    result = await async_benchmark(do_1000_params)
+
+    def do_1000_params():
+        cursor.execute(sql, PARAMS)
+
+    benchmark(do_1000_params)
     cursor.close()
-    return capture_benchmark_result(result)
 
-@pytest.mark.asyncio
-@pytest.mark.async_benchmark(rounds=1000, warmup_rounds=100)
-async def test_do_1000_params_binary(async_benchmark, connection, driver_name, capture_benchmark_result):
-    """Benchmark DO with 1000 parameters using binary protocol."""
-    
-    # Skip for drivers that don't support binary protocol
-    if driver_name in ['pymysql', 'mysql_connector']:
+
+def test_do_1000_params_binary(benchmark, connection, driver_name):
+    """Benchmark DO with 1000 parameters using binary protocol, statement prepared once (execute only)."""
+    if driver_name == 'pymysql':
         pytest.skip(f"{driver_name} doesn't support binary protocol")
+    sql = _sql(driver_name)
+    cursor = binary_cursor(connection, driver_name)
 
-    params = list(range(1, 1001))
-    
-    async def do_1000_params():
-        cursor = connection.cursor(binary=True)
-        if driver_name == 'mariadb' or driver_name == 'mariadb_c':
-            cursor.execute(SQL, params)
-        else:  # pymysql
-            cursor.execute(SQL_PERCENT, params)
-        cursor.close()
-    
-    result = await async_benchmark(do_1000_params)
-    return capture_benchmark_result(result)
+    def do_1000_params():
+        cursor.execute(sql, PARAMS)
+
+    benchmark(do_1000_params)
+    cursor.close()

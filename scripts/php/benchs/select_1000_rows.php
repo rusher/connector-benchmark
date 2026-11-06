@@ -2,9 +2,9 @@
 
 return [
     'title' => 'select 1000 rows',
-    'displaySql' => 'select * from test100 LIMIT 1000',
+    'displaySql' => 'select * from 1000rows',
     'benchFct' => function($conn) {
-        $result = $conn->query('SELECT seq, \'abcdefghijabcdefghijabcdefghijaa\' FROM seq_1_to_1000');
+        $result = $conn->query('select * from 1000rows where 1 = 1');
         while ($row = $result->fetch_assoc()) {
             // Process row
         }

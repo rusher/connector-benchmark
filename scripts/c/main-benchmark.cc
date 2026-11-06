@@ -21,6 +21,8 @@ std::string DB_USER = GetEnvironmentVariableOrDefault("TEST_DB_USER", "root");
 std::string DB_HOST = GetEnvironmentVariableOrDefault("TEST_DB_HOST", "127.0.0.1");
 std::string DB_PASSWORD = GetEnvironmentVariableOrDefault("TEST_DB_PASSWORD", "");
 bool DB_SSL = GetEnvironmentVariableOrDefault("TEST_USE_SSL", "false") == "true";
+// when set, connect through this Unix domain socket instead of TCP
+std::string DB_SOCKET = GetEnvironmentVariableOrDefault("TEST_DB_SOCKET", "");
 
 #define check_conn_rc(rc, mysql) \
 do {\
@@ -56,7 +58,7 @@ MYSQL* connect(std::string options) {
     exit(1);
    }
 
-  enum mysql_protocol_type prot_type= MYSQL_PROTOCOL_TCP;
+  enum mysql_protocol_type prot_type= DB_SOCKET.empty() ? MYSQL_PROTOCOL_TCP : MYSQL_PROTOCOL_SOCKET;
   mysql_optionsv(con, MYSQL_OPT_PROTOCOL, (void *)&prot_type);
   if (DB_SSL) {
     mysql_ssl_set(con,
@@ -71,8 +73,8 @@ MYSQL* connect(std::string options) {
     mysql_options(con,MYSQL_OPT_SSL_VERIFY_SERVER_CERT,&zero);
   }
 
-  if (mysql_real_connect(con, DB_HOST.c_str(), DB_USER.c_str(), DB_PASSWORD.c_str(),
-          DB_DATABASE.c_str(), atoi(DB_PORT.c_str()), NULL, 0) == NULL) {
+  if (mysql_real_connect(con, DB_SOCKET.empty() ? DB_HOST.c_str() : "localhost", DB_USER.c_str(), DB_PASSWORD.c_str(),
+          DB_DATABASE.c_str(), atoi(DB_PORT.c_str()), DB_SOCKET.empty() ? NULL : DB_SOCKET.c_str(), 0) == NULL) {
     fprintf(stderr, "%s\n", mysql_error(con));
     mysql_close(con);
     exit(1);
@@ -93,7 +95,7 @@ MYSQL* connect(std::string options) {
       exit(1);
   }
 
-  enum mysql_protocol_type prot_type= MYSQL_PROTOCOL_TCP;
+  enum mysql_protocol_type prot_type= DB_SOCKET.empty() ? MYSQL_PROTOCOL_TCP : MYSQL_PROTOCOL_SOCKET;
   mysql_options(con, MYSQL_OPT_PROTOCOL, (void *)&prot_type);
   if (DB_SSL) {
     mysql_ssl_set(con,
@@ -107,8 +109,8 @@ MYSQL* connect(std::string options) {
     mysql_options(con, MYSQL_OPT_SSL_MODE, &ssl_mode);
   }
 
-  if (mysql_real_connect(con, DB_HOST.c_str(), DB_USER.c_str(), DB_PASSWORD.c_str(),
-          DB_DATABASE.c_str(), atoi(DB_PORT.c_str()), NULL, 0) == NULL) {
+  if (mysql_real_connect(con, DB_SOCKET.empty() ? DB_HOST.c_str() : "localhost", DB_USER.c_str(), DB_PASSWORD.c_str(),
+          DB_DATABASE.c_str(), atoi(DB_PORT.c_str()), DB_SOCKET.empty() ? NULL : DB_SOCKET.c_str(), 0) == NULL) {
       fprintf(stderr, "%s\n", mysql_error(con));
       mysql_close(con);
       exit(1);
@@ -204,12 +206,17 @@ void select_1000_rows_text(benchmark::State& state, MYSQL* conn) {
           exit(1);
     }
 
+    // same work as the binary version: materialize the int and read the string value
+    // (row[1] is already a usable null-terminated string: no extra copy into a std::string)
     int val1;
-    std::string val2;
+    const char* val2;
+    unsigned long val2_length;
     MYSQL_ROW row;
     while ((row = mysql_fetch_row(result))) {
+        unsigned long* lengths = mysql_fetch_lengths(result);
         benchmark::DoNotOptimize(val1 = atoi(row[0]));
         benchmark::DoNotOptimize(val2 = row[1]);
+        benchmark::DoNotOptimize(val2_length = lengths[1]);
         benchmark::ClobberMemory();
     }
 
@@ -221,7 +228,13 @@ void select_1000_rows_binary(benchmark::State& state, MYSQL_STMT* stmt, MYSQL_BI
         fprintf(stderr, "%s\n", mysql_stmt_error(stmt));
         exit(1);
     }
-    
+    // buffer the complete result set like the text version (mysql_store_result) and the
+    // 100 int cols binary benchmark, instead of streaming rows from the socket
+    if (mysql_stmt_store_result(stmt)) {
+        fprintf(stderr, "%s\n", mysql_stmt_error(stmt));
+        exit(1);
+    }
+
     while (mysql_stmt_fetch(stmt) == 0) {
         benchmark::DoNotOptimize(*val1);
         benchmark::DoNotOptimize(val2);

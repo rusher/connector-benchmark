@@ -27,6 +27,17 @@ public class Common {
   public static final String database = getEnv("TEST_DB_DATABASE", "testj");
   public static final String other = getEnv("TEST_DB_OTHER", "");
   public static final boolean useSSL = Boolean.parseBoolean(getEnv("TEST_USE_SSL", "false"));
+  // TEST_DB_SOCKET set: connect through the Unix domain socket instead of TCP.
+  // Connector/J has built-in support (localSocket, java.net.UnixDomainSocketAddress);
+  // Connector/J for MySQL needs the junixsocket socket factory (dependency in pom.xml).
+  public static final String socket = getEnv("TEST_DB_SOCKET", "");
+
+  public static String socketOptions(String driver) {
+    if (socket.isEmpty()) return "";
+    if (driver.equals("mariadb")) return "&localSocket=" + socket;
+    return "&socketFactory=org.newsclub.net.mysql.AFUNIXDatabaseSocketFactory&junixsocket.file="
+        + socket;
+  }
 
   public static String getEnv(String key, String defaultValue) {
     String env = System.getenv(key);
@@ -78,7 +89,7 @@ public class Common {
                 useSSL ? "REQUIRED" : "DISABLED",
                 false,
                 true,
-                "&useBulkStmts=false" + other);
+                "&useBulkStmts=false" + other + socketOptions(driver));
         String jdbcUrlBinary =
             String.format(
                 jdbcBase,
@@ -91,7 +102,7 @@ public class Common {
                 useSSL ? "REQUIRED" : "DISABLED",
                 true,
                 true,
-                "&useBulkStmts=true" + other);
+                "&useBulkStmts=true" + other + socketOptions(driver));
 
         connectionText =
             ((java.sql.Driver) Class.forName(className).getDeclaredConstructor().newInstance())
@@ -108,7 +119,9 @@ public class Common {
                 useSSL ? "REQUIRED" : "DISABLED",
                 false,
                 false,
-                "&rewriteBatchedStatements=true&useBulkStmts=false" + other);
+                "&rewriteBatchedStatements=true&useBulkStmts=false"
+                    + other
+                    + socketOptions(driver));
         connectionTextRewrite =
             ((java.sql.Driver) Class.forName(className).getDeclaredConstructor().newInstance())
                 .connect(jdbcUrlTextRewrite, new Properties());
@@ -128,7 +141,7 @@ public class Common {
                 useSSL ? "REQUIRED" : "DISABLED",
                 true,
                 false,
-                "&prepStmtCacheSize=0" + other);
+                "&prepStmtCacheSize=0" + other + socketOptions(driver));
 
         connectionBinaryNoCache =
             ((java.sql.Driver) Class.forName(className).getDeclaredConstructor().newInstance())
@@ -146,7 +159,9 @@ public class Common {
                 useSSL ? "REQUIRED" : "DISABLED",
                 true,
                 true,
-                "&prepStmtCacheSize=0&cachePrepStmts=false&disablePipeline=true" + other);
+                "&prepStmtCacheSize=0&cachePrepStmts=false&disablePipeline=true"
+                    + other
+                    + socketOptions(driver));
         connectionBinaryNoPipeline =
             ((java.sql.Driver) Class.forName(className).getDeclaredConstructor().newInstance())
                 .connect(jdbcUrlBinaryNoCacheNoPipeline, new Properties());
