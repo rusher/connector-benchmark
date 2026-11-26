@@ -264,6 +264,8 @@ def parseBenchResults(file, connType, language):
                     bench = DO_1000
                     type = TEXT
                 # ODBC benchmark names
+                elif "BM_DO_1/" in i['name']:
+                    bench = DO_1
                 elif "BM_SELECT_1/" in i['name']:
                     bench = SELECT_1
                 elif "BM_SELECT_1000_ROWS_TEXT/" in i['name']:
@@ -278,9 +280,19 @@ def parseBenchResults(file, connType, language):
                 elif "BM_SELECT_100_INT_BINARY/" in i['name']:
                     bench = SELECT_100
                     type = BINARY_EXECUTE_ONLY
-                elif "BM_BATCH_100_INSERT_BINARY/" in i['name']:
-                    bench = BATCH_100
+                elif "BM_SELECT_100_INT_BINARY_PREPARE/" in i['name']:
+                    bench = SELECT_100
+                    type = BINARY
+                elif "BM_DO_1000_PARAMS_BINARY/" in i['name']:
+                    bench = DO_1000
                     type = BINARY_EXECUTE_ONLY
+                elif "BM_BATCH_100_INSERT_BINARY/" in i['name']:
+                    # prepare + 100 executes, like C "insert batch looping execute"
+                    bench = BATCH_100
+                    type = BINARY
+                elif "BM_BATCH_100_INSERT_BULK/" in i['name']:
+                    bench = BATCH_100
+                    type = BULK
                 # PHP benchmark names (lowercase)
                 elif "do 1/" in i['name']:
                     bench = DO_1

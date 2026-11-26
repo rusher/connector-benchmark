@@ -212,7 +212,7 @@ static void setup_select_100_cols(const benchmark::State& state) {
 
 void select_100_cols(benchmark::State& state, sql::Connection* conn) {
     try {
-        // text protocol: MySQL Connector/C++ prepareStatement() is always server-side
+        // text protocol: plain Statement, because MySQL Connector/C++ prepareStatement() is always server-side (binary)
         sql::Statement *stmt;
         sql::ResultSet *res;
 
@@ -232,6 +232,17 @@ void select_100_cols(benchmark::State& state, sql::Connection* conn) {
     }
 }
 
+// connection using server-side prepared statements
+// (MySQL Connector/C++ prepareStatement() is always server-side, MariaDB needs useServerPrepStmts)
+sql::Connection* connect_server_prepare() {
+#ifndef MYSQL
+  return connect("&useServerPrepStmts=true");
+#else
+  return connect("");
+#endif
+}
+
+// binary protocol: prepare + execute + close on every iteration
 void select_100_cols_prepare(benchmark::State& state, sql::Connection* conn) {
     try {
         sql::PreparedStatement *prep_stmt;
@@ -266,7 +277,7 @@ static void BM_SELECT_100_COLS(benchmark::State& state) {
   delete conn;
 }
 static void BM_SELECT_100_COLS_SRV_PREPARED(benchmark::State& state) {
-  sql::Connection *conn = connect("&useServerPrepStmts=true");
+  sql::Connection *conn = connect_server_prepare();
   int numOperation = 0;
   for (auto _ : state) {
     select_100_cols_prepare(state, conn);
@@ -277,19 +288,7 @@ static void BM_SELECT_100_COLS_SRV_PREPARED(benchmark::State& state) {
 }
 
 BENCHMARK(BM_SELECT_100_COLS)->Name(TYPE + " SELECT 100 int cols")->Threads(MAX_THREAD)->UseRealTime()->Setup(setup_select_100_cols);
-#ifndef MYSQL
 BENCHMARK(BM_SELECT_100_COLS_SRV_PREPARED)->Name(TYPE + " SELECT 100 int cols - BINARY prepare+execute+close")->Threads(MAX_THREAD)->UseRealTime();
-#endif
-
-// connection using server-side prepared statements
-// (MySQL Connector/C++ prepareStatement() is always server-side, MariaDB needs useServerPrepStmts)
-sql::Connection* connect_server_prepare() {
-#ifndef MYSQL
-  return connect("&useServerPrepStmts=true");
-#else
-  return connect("");
-#endif
-}
 
 static void BM_SELECT_1000_ROWS_BINARY(benchmark::State& state) {
   sql::Connection *conn = connect_server_prepare();
@@ -363,6 +362,8 @@ static void BM_DO_1000_PARAMS_BINARY(benchmark::State& state) {
   int numOperation = 0;
   for (auto _ : state) {
     try {
+      // parameters are bound anew at each execution, like the C benchmark does
+      prep_stmt->clearParameters();
       for (int i=1; i<=1000; i++) {
         prep_stmt->setInt(i, i);
       }
